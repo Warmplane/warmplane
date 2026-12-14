@@ -127,7 +127,7 @@ export function renderTasks(state: AppState): string {
         <!-- Dynamic Input Requests Form -->
         <div style="margin-bottom: 14px;">
           <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">
-            ${hasInputReqs ? 'Required Input Responses (MRTR / HITL)' : 'Input Responses Payload (JSON)'}
+            ${hasInputReqs ? 'Required Input Responses' : 'Input Responses Payload (JSON)'}
           </div>
 
           ${hasInputReqs ? `
@@ -215,7 +215,7 @@ export function renderTasks(state: AppState): string {
     </div>
   ` : requireApproval.map(rule => `
     <div style="display: flex; justify-content: space-between; align-items: center; background: var(--surface); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); margin-bottom: 6px;">
-      <span style="font-family: var(--ff-mono); font-size: 11.5px; color: var(--amber-300); font-weight: 500;">🛡️ ${escapeHtml(rule)}</span>
+      <span style="font-family: var(--ff-mono); font-size: 11.5px; color: var(--amber-300); font-weight: 500;">${escapeHtml(rule)}</span>
       <span class="brand-badge" style="font-size: 9.5px; padding: 1px 5px;">GATED</span>
     </div>
   `).join('');
@@ -266,7 +266,7 @@ export function renderTasks(state: AppState): string {
         </td>
         <td style="padding: 10px 14px; text-align: right;">
           <div style="display: inline-flex; gap: 6px; align-items: center;">
-            <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.openTaskInspectorModal('${escapeHtml(t.taskId)}')">🔍 Inspect</button>
+            <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.openTaskInspectorModal('${escapeHtml(t.taskId)}')">Inspect</button>
             ${t.status === 'input_required' || t.status === 'working' ? `
               <button class="btn btn-danger" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.promptCancelTask('${escapeHtml(t.taskId)}')">Cancel</button>
             ` : ''}
@@ -285,7 +285,7 @@ export function renderTasks(state: AppState): string {
           ${inputRequired.length} ACTION REQUIRED
         </span>
         <span style="font-size: 12px; color: var(--text-dim);">
-          SEP-2663 Tasks Extension (<code style="color: var(--amber-300); font-family: var(--ff-mono);">io.modelcontextprotocol/tasks</code>) and Unified Human-in-the-Loop execution control.
+          Async task lifecycle (<code style="color: var(--amber-300); font-family: var(--ff-mono);">io.modelcontextprotocol/tasks</code>) and approval execution control.
         </span>
       </div>
       <div style="display: flex; gap: 8px;">
@@ -299,7 +299,7 @@ export function renderTasks(state: AppState): string {
     <!-- Top Bento Metrics (Full 12-column span) -->
     <div class="bento-grid">
       <div class="bento-card col-3">
-        <div class="stat-label">Input Required (HITL)</div>
+        <div class="stat-label">Input Required</div>
         <div class="stat-value" style="color: ${inputRequired.length > 0 ? 'var(--amber-400)' : 'var(--text-main)'};">${inputRequired.length}</div>
         <div class="stat-sub">Awaiting operator decision or response</div>
       </div>
@@ -324,8 +324,8 @@ export function renderTasks(state: AppState): string {
     <div class="bento-grid">
       <!-- Left Column: Input Required Action Queue -->
       <div class="col-8">
-        <div style="font-size: 11px; font-weight: 700; color: var(--amber-400); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; display: flex; align-items: center; gap: 6px;">
-          <span>⚡ Awaiting Operator Action (${inputRequired.length})</span>
+        <div style="font-size: 11px; font-weight: 700; color: var(--amber-400); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px;">
+          Awaiting Operator Action (${inputRequired.length})
         </div>
         <div>
           ${inputRequiredHtml}
@@ -335,7 +335,7 @@ export function renderTasks(state: AppState): string {
       <!-- Right Column: Active Governance Rules & Architecture -->
       <div class="col-4">
         <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
-          <span>🛡️ Gating Policy Rules</span>
+          <span>Gating Policy Rules</span>
           <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.switchTab('policy')">Edit in Policy →</button>
         </div>
         <div class="bento-card" style="margin-bottom: 14px;">
@@ -343,7 +343,7 @@ export function renderTasks(state: AppState): string {
         </div>
 
         <div class="bento-card">
-          <div class="stat-label" style="margin-bottom: 8px;">SEP-2663 Protocol Standard</div>
+          <div class="stat-label" style="margin-bottom: 8px;">Task Tools</div>
           <div style="font-size: 11.5px; color: var(--text-dim); line-height: 1.5;">
             Warmplane exposes compliant <code>task_get</code>, <code>task_update</code>, and <code>task_cancel</code> tools directly on the MCP facade, enabling seamless agent delegation with non-blocking lifecycle management.
           </div>

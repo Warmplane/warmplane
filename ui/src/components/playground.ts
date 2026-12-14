@@ -26,49 +26,49 @@ export function renderPlayground(): string {
           style="padding: 4px 12px; font-size: 11.5px; height: 28px; display: inline-flex; align-items: center; gap: 6px;"
           onclick="window.app.setPlaygroundMode('tools')"
         >
-          <span>🛠️ Tools (${caps.length})</span>
-          ${capsHidden > 0 ? `<span class="badge" style="background: rgba(245, 158, 11, 0.2); color: var(--amber-300); font-size: 9.5px; padding: 1px 5px;" title="${capsHidden} tools hidden by constellation/policy">+${capsHidden} hidden</span>` : ''}
+          <span>Tools (${caps.length})</span>
+          ${capsHidden > 0 ? `<span class="badge" style="background: rgba(245, 158, 11, 0.2); color: var(--amber-300); font-size: 9.5px; padding: 1px 5px;" title="${capsHidden} tools hidden by profile or policy">+${capsHidden} hidden</span>` : ''}
         </button>
         <button 
           class="btn ${mode === 'resources' ? 'btn-primary' : 'btn-ghost'}" 
           style="padding: 4px 12px; font-size: 11.5px; height: 28px; display: inline-flex; align-items: center; gap: 6px;"
           onclick="window.app.setPlaygroundMode('resources')"
         >
-          <span>📄 Resources (${resources.length})</span>
-          ${resHidden > 0 ? `<span class="badge" style="background: rgba(245, 158, 11, 0.2); color: var(--amber-300); font-size: 9.5px; padding: 1px 5px;" title="${resHidden} resources hidden by constellation/policy">+${resHidden} hidden</span>` : ''}
+          <span>Resources (${resources.length})</span>
+          ${resHidden > 0 ? `<span class="badge" style="background: rgba(245, 158, 11, 0.2); color: var(--amber-300); font-size: 9.5px; padding: 1px 5px;" title="${resHidden} resources hidden by profile or policy">+${resHidden} hidden</span>` : ''}
         </button>
         <button 
           class="btn ${mode === 'prompts' ? 'btn-primary' : 'btn-ghost'}" 
           style="padding: 4px 12px; font-size: 11.5px; height: 28px; display: inline-flex; align-items: center; gap: 6px;"
           onclick="window.app.setPlaygroundMode('prompts')"
         >
-          <span>💬 Prompts (${prompts.length})</span>
-          ${promptsHidden > 0 ? `<span class="badge" style="background: rgba(245, 158, 11, 0.2); color: var(--amber-300); font-size: 9.5px; padding: 1px 5px;" title="${promptsHidden} prompts hidden by constellation/policy">+${promptsHidden} hidden</span>` : ''}
+          <span>Prompts (${prompts.length})</span>
+          ${promptsHidden > 0 ? `<span class="badge" style="background: rgba(245, 158, 11, 0.2); color: var(--amber-300); font-size: 9.5px; padding: 1px 5px;" title="${promptsHidden} prompts hidden by profile or policy">+${promptsHidden} hidden</span>` : ''}
         </button>
       </div>
 
       <div style="display: flex; align-items: center; gap: 12px;">
         ${(mode === 'tools' && capsHidden > 0) ? `
           <div style="font-size: 11px; color: var(--amber-300); background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.25); padding: 3px 8px; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 6px;">
-            <span>🛡️ ${capsHidden} tool${capsHidden > 1 ? 's' : ''} filtered ${isProfileActive ? `(Profile: ${escapeHtml(activeProfName!)})` : 'by policy'}</span>
+            <span>${capsHidden} tool${capsHidden > 1 ? 's' : ''} filtered ${isProfileActive ? `(Profile: ${escapeHtml(activeProfName!)})` : 'by policy'}</span>
             <a href="javascript:void(0)" onclick="window.app.switchTab('policy')" style="color: var(--amber-400); text-decoration: underline; font-weight: 600;">View Policy</a>
-            ${isProfileActive ? `<a href="javascript:void(0)" onclick="window.app.switchTab('servers')" style="color: var(--cyan-400); text-decoration: underline; font-weight: 600; margin-left: 4px;">Server Hub</a>` : ''}
+            ${isProfileActive ? `<a href="javascript:void(0)" onclick="window.app.switchTab('servers')" style="color: var(--cyan-400); text-decoration: underline; font-weight: 600; margin-left: 4px;">Servers</a>` : ''}
           </div>
         ` : (mode === 'resources' && resHidden > 0) ? `
           <div style="font-size: 11px; color: var(--amber-300); background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.25); padding: 3px 8px; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 6px;">
-            <span>🛡️ ${resHidden} resource${resHidden > 1 ? 's' : ''} filtered ${isProfileActive ? `(Profile: ${escapeHtml(activeProfName!)})` : 'by policy'}</span>
+            <span>${resHidden} resource${resHidden > 1 ? 's' : ''} filtered ${isProfileActive ? `(Profile: ${escapeHtml(activeProfName!)})` : 'by policy'}</span>
             <a href="javascript:void(0)" onclick="window.app.switchTab('policy')" style="color: var(--amber-400); text-decoration: underline; font-weight: 600;">View Policy</a>
-            ${isProfileActive ? `<a href="javascript:void(0)" onclick="window.app.switchTab('servers')" style="color: var(--cyan-400); text-decoration: underline; font-weight: 600; margin-left: 4px;">Server Hub</a>` : ''}
+            ${isProfileActive ? `<a href="javascript:void(0)" onclick="window.app.switchTab('servers')" style="color: var(--cyan-400); text-decoration: underline; font-weight: 600; margin-left: 4px;">Servers</a>` : ''}
           </div>
         ` : (mode === 'prompts' && promptsHidden > 0) ? `
           <div style="font-size: 11px; color: var(--amber-300); background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.25); padding: 3px 8px; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 6px;">
-            <span>🛡️ ${promptsHidden} prompt${promptsHidden > 1 ? 's' : ''} filtered ${isProfileActive ? `(Profile: ${escapeHtml(activeProfName!)})` : 'by policy'}</span>
+            <span>${promptsHidden} prompt${promptsHidden > 1 ? 's' : ''} filtered ${isProfileActive ? `(Profile: ${escapeHtml(activeProfName!)})` : 'by policy'}</span>
             <a href="javascript:void(0)" onclick="window.app.switchTab('policy')" style="color: var(--amber-400); text-decoration: underline; font-weight: 600;">View Policy</a>
-            ${isProfileActive ? `<a href="javascript:void(0)" onclick="window.app.switchTab('servers')" style="color: var(--cyan-400); text-decoration: underline; font-weight: 600; margin-left: 4px;">Server Hub</a>` : ''}
+            ${isProfileActive ? `<a href="javascript:void(0)" onclick="window.app.switchTab('servers')" style="color: var(--cyan-400); text-decoration: underline; font-weight: 600; margin-left: 4px;">Servers</a>` : ''}
           </div>
         ` : `
           <div style="font-size: 11.5px; color: var(--text-dim);">
-            ${mode === 'tools' ? 'Interactive Tool Caller & Context Distillation' : mode === 'resources' ? 'Live MCP Resource Inspector & Reader' : 'Prompt Template Studio & Variable Binder'}
+            ${mode === 'tools' ? 'Tool Caller & Output Filtering' : mode === 'resources' ? 'Resource Reader' : 'Prompt Template Runner'}
           </div>
         `}
       </div>
@@ -230,7 +230,7 @@ function renderToolsPlayground(state: any): string {
         </div>
         ${capsHidden > 0 ? `
           <div style="padding: 8px 12px; background: rgba(245, 158, 11, 0.08); border-top: 1px solid rgba(245, 158, 11, 0.2); font-size: 11px; color: var(--amber-300); display: flex; justify-content: space-between; align-items: center;">
-            <span>🛡️ ${capsHidden} tool${capsHidden > 1 ? 's' : ''} filtered ${isProfileActive ? `(${escapeHtml(activeProfName!)})` : ''}</span>
+            <span>${capsHidden} tool${capsHidden > 1 ? 's' : ''} filtered ${isProfileActive ? `(${escapeHtml(activeProfName!)})` : ''}</span>
             <div style="display: flex; gap: 6px;">
               <a href="javascript:void(0)" onclick="window.app.switchTab('policy')" style="color: var(--amber-400); text-decoration: underline; font-weight: 600; font-size: 10.5px;">Policy</a>
               ${isProfileActive ? `<a href="javascript:void(0)" onclick="window.app.switchTab('servers')" style="color: var(--cyan-400); text-decoration: underline; font-weight: 600; font-size: 10.5px;">Servers</a>` : ''}
@@ -279,12 +279,12 @@ function renderToolsPlayground(state: any): string {
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
               <label class="form-label" style="margin: 0;">Arguments JSON</label>
               <div style="display: flex; gap: 6px;">
-                <button type="button" class="btn btn-ghost" style="padding: 2px 7px; font-size: 10.5px;" title="Fill sample payload from schema" onclick="window.app.fillPlaygroundSampleArgs(false)">✨ Sample Template</button>
+                <button type="button" class="btn btn-ghost" style="padding: 2px 7px; font-size: 10.5px;" title="Fill sample payload from schema" onclick="window.app.fillPlaygroundSampleArgs(false)">Sample Template</button>
                 ${requiredKeys.length > 0 ? `
-                  <button type="button" class="btn btn-ghost" style="padding: 2px 7px; font-size: 10.5px;" title="Fill only required schema fields" onclick="window.app.fillPlaygroundSampleArgs(true)">🧹 Required Only</button>
+                  <button type="button" class="btn btn-ghost" style="padding: 2px 7px; font-size: 10.5px;" title="Fill only required schema fields" onclick="window.app.fillPlaygroundSampleArgs(true)">Required Only</button>
                 ` : ''}
-                <button type="button" class="btn btn-ghost" style="padding: 2px 7px; font-size: 10.5px;" title="Format JSON" onclick="window.app.formatPlaygroundArgs()">📋 Format</button>
-                <button type="button" class="btn btn-ghost" style="padding: 2px 8px; font-size: 11px;" onclick="window.app.openBatchModal()">⚡ Pipeline Builder</button>
+                <button type="button" class="btn btn-ghost" style="padding: 2px 7px; font-size: 10.5px;" title="Format JSON" onclick="window.app.formatPlaygroundArgs()">Format</button>
+                <button type="button" class="btn btn-ghost" style="padding: 2px 8px; font-size: 11px;" onclick="window.app.openBatchModal()">Pipeline Builder</button>
               </div>
             </div>
 
@@ -293,8 +293,8 @@ function renderToolsPlayground(state: any): string {
             <textarea class="form-textarea" rows="7" id="pg-args-input" oninput="window.app.updatePlaygroundArgs(this.value)">${escapeHtml(initialArgs)}</textarea>
 
             <div style="margin-top: 12px; padding: 10px; background: rgba(0,0,0,0.2); border-radius: var(--radius-sm); border: 1px solid var(--border);">
-              <div style="font-size: 11px; font-weight: 700; color: var(--cyan-400); margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
-                <span>⚡ Context Distillation Filters</span>
+              <div style="font-size: 11px; font-weight: 700; color: var(--cyan-400); margin-bottom: 6px;">
+                Output Filters
               </div>
               <div class="form-group" style="margin-bottom: 6px;">
                 <label class="form-label" style="font-size: 10.5px;">JSONPath Filter (e.g. $.items[*].name)</label>
@@ -314,8 +314,8 @@ function renderToolsPlayground(state: any): string {
 
             <div style="margin-top: 10px; display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: rgba(0,0,0,0.25); border-radius: var(--radius-sm); border: 1px solid var(--border);">
               <div>
-                <div style="font-size: 11.5px; font-weight: 600; color: var(--amber-300); display: flex; align-items: center; gap: 6px;">
-                  <span>⚡ Async Task Mode (SEP-2663)</span>
+                <div style="font-size: 11.5px; font-weight: 600; color: var(--amber-300);">
+                  Async Task Mode
                 </div>
                 <div style="font-size: 10.5px; color: var(--text-dim);">Execute tool asynchronously returning HTTP 202 Accepted Task</div>
               </div>
@@ -346,7 +346,7 @@ function renderToolsPlayground(state: any): string {
           <div style="padding: 16px; background: var(--bg-app); display: flex; flex-direction: column; overflow: hidden;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
               <span style="font-size: 11px; font-weight: 600; color: var(--text-dim);">
-                ${state.executionResult && (state.executionResult.status === 202 || state.executionResult.data?.resultType === 'task') ? 'SEP-2663 TASK RESPONSE' : 'NORMALIZED EXECUTION ENVELOPE'}
+                ${state.executionResult && (state.executionResult.status === 202 || state.executionResult.data?.resultType === 'task') ? 'ASYNC TASK RESPONSE' : 'NORMALIZED EXECUTION ENVELOPE'}
               </span>
               <span id="pg-status-badge" style="font-size: 11px; font-weight: 600; color: ${state.executionResult ? (state.executionResult.status === 200 ? 'var(--green-400)' : state.executionResult.status === 202 ? 'var(--amber-300)' : 'var(--red-400)') : 'var(--text-dim)'}; font-family: var(--ff-mono);">
                 ${state.executionResult ? `HTTP ${state.executionResult.status} · ${state.executionResult.durationMs.toFixed(1)}ms` : 'READY'}
@@ -429,8 +429,8 @@ function renderResourcesPlayground(state: any): string {
             ` : ''}
 
             <div style="padding: 12px; background: rgba(0,0,0,0.2); border-radius: var(--radius-sm); border: 1px solid var(--border);">
-              <div style="font-size: 11px; font-weight: 700; color: var(--cyan-400); margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
-                <span>⚡ Context Distillation Options</span>
+              <div style="font-size: 11px; font-weight: 700; color: var(--cyan-400); margin-bottom: 8px;">
+                Output Filters
               </div>
               <div class="form-group" style="margin-bottom: 8px;">
                 <label class="form-label" style="font-size: 10.5px;">JSONPath Expression</label>
@@ -596,7 +596,7 @@ function renderBatchModal(state: any): string {
             <div style="display: flex; align-items: center; gap: 8px;">
               <label class="form-label" style="margin: 0; font-size: 11px;">Step Arguments JSON</label>
               ${stepCap ? `
-                <button type="button" class="btn btn-ghost" style="padding: 1px 6px; font-size: 9.5px;" onclick="window.app.fillBatchStepSampleArgs(${idx})">✨ Sample Args</button>
+                <button type="button" class="btn btn-ghost" style="padding: 1px 6px; font-size: 9.5px;" onclick="window.app.fillBatchStepSampleArgs(${idx})">Sample Args</button>
               ` : ''}
             </div>
             <div style="display: flex; gap: 6px; font-size: 10px; color: var(--cyan-400); font-family: var(--ff-mono);">
@@ -622,8 +622,8 @@ function renderBatchModal(state: any): string {
       <div style="background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-md); width: 840px; max-width: 95vw; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
         <div style="padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
           <div>
-            <div style="font-size: 16px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 8px;">
-              <span>⚡ Visual Multi-Step Batch Pipeline Builder</span>
+            <div style="font-size: 16px; font-weight: 700; color: var(--text-main);">
+              Batch Pipeline Builder
             </div>
             <div style="font-size: 11.5px; color: var(--text-dim); margin-top: 2px;">
               Execute chained MCP tools with variable reference interpolation and fault tolerance.
@@ -672,7 +672,7 @@ function renderCatalogSidebar(count: number, hidden: number, list: string, listI
     </div>
     <div style="flex: 1; overflow-y: auto; padding: 8px;" id="${listId}">${list}</div>
     ${hidden > 0 ? `<div style="padding: 8px 12px; background: rgba(245, 158, 11, 0.08); border-top: 1px solid rgba(245, 158, 11, 0.2); font-size: 11px; color: var(--amber-300); display: flex; justify-content: space-between; align-items: center;">
-      <span>🛡️ ${hidden} ${noun}${hidden > 1 ? 's' : ''} hidden by policy</span>
+      <span>${hidden} ${noun}${hidden > 1 ? 's' : ''} hidden by policy</span>
       <a href="javascript:void(0)" onclick="window.app.switchTab('policy')" style="color: var(--amber-400); text-decoration: underline; font-weight: 600; font-size: 10.5px;">Edit Policy</a>
     </div>` : ''}
   </div>`;

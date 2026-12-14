@@ -502,7 +502,7 @@ class WarmplaneApp {
 
   async cancelHeldTask(taskId: string) {
     if (!confirm('Cancel this send before it is released?')) return;
-    const response = await api.cancelTask(taskId, 'Cancelled from Control Deck Action Feed', store.getState().activeProfile ?? undefined);
+    const response = await api.cancelTask(taskId, 'Cancelled from Action Feed', store.getState().activeProfile ?? undefined);
     if (!response.ok) alert(`Cancellation failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
     await this.refreshTasks();
   }
@@ -551,19 +551,19 @@ class WarmplaneApp {
     // Update top title
     const titleEl = document.getElementById('top-title');
     const titles: Record<string, string> = {
-      overview: 'Overview Cockpit',
-      servers: 'Server Hub & Connections',
-      playground: 'MCP Capability Playground',
-      tasks: 'SEP-2663 Tasks & HITL Review',
+      overview: 'Overview',
+      servers: 'Servers',
+      playground: 'Playground',
+      tasks: 'Tasks & Approvals',
       undo: 'Action Feed & Undo',
-      approvals: 'SEP-2663 Tasks & HITL Review',
-      audit: 'WORM Audit & Compliance Ledger',
-      policy: 'Security Governance & Redaction',
-      secrets: 'Native OS Keychain & Secrets Vault',
-      aliases: 'Facade & Alias Studio',
-      profiles: 'Server Constellation Profiles'
+      approvals: 'Tasks & Approvals',
+      audit: 'Audit Trail',
+      policy: 'Policy & Redaction',
+      secrets: 'Secrets & Keychain',
+      aliases: 'Aliases',
+      profiles: 'Profiles'
     };
-    if (titleEl) titleEl.textContent = titles[state.activeTab] || 'Control Deck';
+    if (titleEl) titleEl.textContent = titles[state.activeTab] || 'Warmplane';
 
     // Update top bar profile selector
     this.renderTopProfileSelector();
@@ -933,7 +933,7 @@ class WarmplaneApp {
           ${hasError ? `
             <div style="background: rgba(248, 113, 113, 0.1); border: 1px solid rgba(248, 113, 113, 0.3); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
               <div style="font-size: 11px; font-weight: 700; color: var(--red-400); text-transform: uppercase; margin-bottom: 6px;">
-                ⚠️ Failure / Cancellation Trace
+                Failure / Cancellation Trace
               </div>
               <pre style="font-family: var(--ff-mono); font-size: 11.5px; color: var(--red-300); white-space: pre-wrap; word-break: break-word; margin: 0;">${escapeHtml(typeof t.error === 'string' ? t.error : JSON.stringify(t.error, null, 2))}</pre>
             </div>
@@ -943,7 +943,7 @@ class WarmplaneApp {
           ${hasInputReqs ? `
             <div style="margin-bottom: 14px;">
               <div style="font-size: 11px; font-weight: 700; color: var(--amber-400); text-transform: uppercase; margin-bottom: 6px;">
-                ⚡ Pending Input Requests (MRTR / HITL)
+                Pending Input Requests
               </div>
               <pre style="background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; font-family: var(--ff-mono); font-size: 11.5px; color: var(--amber-300); white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow-y: auto; margin: 0;">${escapeHtml(JSON.stringify(t.inputRequests, null, 2))}</pre>
             </div>
@@ -952,7 +952,7 @@ class WarmplaneApp {
           <!-- Result Payload -->
           <div style="margin-bottom: 8px;">
             <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; margin-bottom: 6px;">
-              ${hasResult ? '📦 Output Result Payload' : 'State Details'}
+              ${hasResult ? 'Output Result Payload' : 'State Details'}
             </div>
             <pre style="background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; font-family: var(--ff-mono); font-size: 11.5px; color: var(--text-main); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; margin: 0;">${escapeHtml(hasResult ? JSON.stringify(t.result, null, 2) : (t.status === 'working' ? 'Task execution is currently in-flight in background worker pool.' : 'No output payload recorded.'))}</pre>
           </div>
@@ -972,7 +972,7 @@ class WarmplaneApp {
           </div>
           <div style="display: flex; gap: 8px;">
             <button class="btn btn-ghost" style="font-size: 11.5px;" onclick="navigator.clipboard.writeText('${escapeHtml(t.taskId)}'); alert('Task ID copied to clipboard');">
-              📋 Copy Task ID
+              Copy Task ID
             </button>
             <button class="btn btn-ghost" style="font-size: 11.5px;" onclick="window.app.closeModals()">
               Close
@@ -1821,7 +1821,7 @@ class WarmplaneApp {
               <div style="display: flex; align-items: center; gap: 8px;">
                 ${statusBadge}
                 ${!isSet ? `
-                  <button class="btn btn-primary" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.quickVaultEnv('${escapeHtml(name)}', '${escapeHtml(f.key)}')">➕ Configure in Keychain</button>
+                  <button class="btn btn-primary" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.quickVaultEnv('${escapeHtml(name)}', '${escapeHtml(f.key)}')">Configure in Keychain</button>
                 ` : ''}
               </div>
             </div>
@@ -1842,8 +1842,8 @@ class WarmplaneApp {
         envSectionHtml = `
           <div style="background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
             <div style="font-size: 11px; font-weight: 700; color: ${missingRequired.length > 0 ? 'var(--amber-400)' : 'var(--text-main)'}; text-transform: uppercase; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
-              <span>🔑 Environment Variables &amp; Secrets</span>
-              ${missingRequired.length > 0 ? `<span style="color: var(--red-400); font-size: 10.5px;">⚠️ ${missingRequired.length} required key(s) missing</span>` : ''}
+              <span>Environment Variables &amp; Secrets</span>
+              ${missingRequired.length > 0 ? `<span style="color: var(--red-400); font-size: 10.5px;">${missingRequired.length} required key(s) missing</span>` : ''}
             </div>
             ${envItemsHtml}
             ${extraEnvHtml}
@@ -1856,12 +1856,12 @@ class WarmplaneApp {
           <span style="width: 10px; height: 10px; border-radius: 50%; background: ${statusColor};"></span>
           <span style="font-weight: 700; font-size: 14px; color: var(--text-main);">Current Status: <span style="color: ${statusColor}; text-transform: uppercase;">${escapeHtml(statusInfo?.status || 'unknown')}</span></span>
           ${connection.protocolBadge}
-          ${missingRequired.length > 0 ? `<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);">⚠️ Missing Required Keys</span>` : ''}
+          ${missingRequired.length > 0 ? `<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);">Missing Required Keys</span>` : ''}
         </div>
 
         <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
           <div style="font-size: 11px; font-weight: 700; color: var(--amber-400); text-transform: uppercase; margin-bottom: 6px;">
-            ⚠️ Diagnostic Details / Failure Root Cause
+            Diagnostic Details / Failure Root Cause
           </div>
           <pre style="font-family: var(--ff-mono); font-size: 11.5px; color: ${isDegraded ? 'var(--red-300)' : 'var(--text-dim)'}; white-space: pre-wrap; word-break: break-word; margin: 0;">${escapeHtml(errorMsg)}</pre>
         </div>
@@ -1891,7 +1891,7 @@ class WarmplaneApp {
         </div>
 
         <div style="display: flex; justify-content: flex-end; gap: 8px;">
-          <button class="btn btn-primary" onclick="window.app.restartServer('${escapeHtml(name)}'); window.app.closeModals();">⚡ Restart &amp; Probe Now</button>
+          <button class="btn btn-primary" onclick="window.app.restartServer('${escapeHtml(name)}'); window.app.closeModals();">Restart &amp; Probe Now</button>
           <button class="btn btn-ghost" onclick="window.app.closeModals()">Close</button>
         </div>
       `;
@@ -2082,7 +2082,7 @@ class WarmplaneApp {
             </div>
             ${t.envFields.length > 0 ? `
               <div style="font-size: 10.5px; color: var(--amber-400); margin-top: 6px; display: flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                <span>⚡ Needs:</span>
+                <span>Needs:</span>
                 <code style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${t.envFields.map(e => escapeHtml(e.key)).join(', ')}</code>
               </div>
             ` : ''}
@@ -2090,7 +2090,7 @@ class WarmplaneApp {
 
           <div style="display: flex; justify-content: flex-end; margin-top: 12px; gap: 6px;">
             <button class="btn btn-primary" style="font-size: 11.5px; padding: 4px 10px;" onclick="window.app.selectTemplate('${escapeHtml(t.id)}')">
-              ${isAlreadyConfigured ? 'Configure Another' : '✨ 1-Click Setup'}
+              ${isAlreadyConfigured ? 'Configure Another' : 'Setup'}
             </button>
           </div>
         </div>
@@ -2156,7 +2156,7 @@ class WarmplaneApp {
         ${envHtml}
         <details style="margin-top: 14px; background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px;">
           <summary style="font-size: 11.5px; font-weight: 600; color: var(--amber-400); cursor: pointer;">
-            🛡️ Fault Tolerance &amp; Process Supervision (Optional)
+            Fault Tolerance &amp; Process Supervision (Optional)
           </summary>
           <div style="margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
             <div>
@@ -2912,7 +2912,7 @@ class WarmplaneApp {
 
   openAddProfileModal() {
     const titleEl = document.getElementById('modal-prof-title');
-    if (titleEl) titleEl.textContent = 'Create Server Constellation Profile';
+    if (titleEl) titleEl.textContent = 'Create Profile';
 
     const nameInput = document.getElementById('modal-prof-name') as HTMLInputElement | null;
     const descInput = document.getElementById('modal-prof-desc') as HTMLInputElement | null;

@@ -82,7 +82,7 @@ export function renderApprovals(state: AppState): string {
     </div>
   ` : requireApproval.map(rule => `
     <div style="display: flex; justify-content: space-between; align-items: center; background: var(--surface); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); margin-bottom: 6px;">
-      <span style="font-family: var(--ff-mono); font-size: 11.5px; color: var(--amber-300); font-weight: 500;">🛡️ ${escapeHtml(rule)}</span>
+      <span style="font-family: var(--ff-mono); font-size: 11.5px; color: var(--amber-300); font-weight: 500;">${escapeHtml(rule)}</span>
       <span class="brand-badge" style="font-size: 9.5px; padding: 1px 5px;">GATED</span>
     </div>
   `).join('');
@@ -175,8 +175,8 @@ export function renderApprovals(state: AppState): string {
     <div class="bento-grid">
       <!-- Left Column: Pending Queue -->
       <div class="col-8">
-        <div style="font-size: 11px; font-weight: 700; color: var(--amber-400); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; display: flex; align-items: center; gap: 6px;">
-          <span>⚡ Awaiting Operator Decision (${pending.length})</span>
+        <div style="font-size: 11px; font-weight: 700; color: var(--amber-400); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px;">
+          Awaiting Operator Decision (${pending.length})
         </div>
         <div>
           ${pendingHtml}
@@ -186,7 +186,7 @@ export function renderApprovals(state: AppState): string {
       <!-- Right Column: Active Rules & Guidelines -->
       <div class="col-4">
         <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
-          <span>🛡️ Gating Policy Rules</span>
+          <span>Gating Policy Rules</span>
           <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.switchTab('policy')">Edit in Policy →</button>
         </div>
         <div class="bento-card" style="margin-bottom: 14px;">

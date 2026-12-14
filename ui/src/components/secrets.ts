@@ -56,11 +56,11 @@ export function renderSecrets(): string {
     const isMissing = s.exists === false;
 
     if (s.is_unconfigured_requirement) {
-      badge = `<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);">⚠️ Not Configured (Required)</span>`;
+      badge = `<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);">Not Configured (Required)</span>`;
     } else if (isMissing) {
-      badge = `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.1);">⚠️ Missing from ${escapeHtml(s.backend)}</span>`;
+      badge = `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.1);">Missing from ${escapeHtml(s.backend)}</span>`;
     } else if (s.is_vault) {
-      badge = `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1);">🔒 ${escapeHtml(s.backend)}</span>`;
+      badge = `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1);">${escapeHtml(s.backend)}</span>`;
     }
 
     return `
@@ -71,12 +71,12 @@ export function renderSecrets(): string {
         <div>${badge}</div>
         <div style="display: flex; gap: 6px; justify-content: flex-end;">
           ${s.is_unconfigured_requirement ? `
-            <button class="btn btn-primary" style="padding: 2px 8px; font-size: 11px;" onclick="window.app.quickVaultEnv('${escapeHtml(s.server)}', '${escapeHtml(s.key)}')">➕ Configure in Keychain</button>
+            <button class="btn btn-primary" style="padding: 2px 8px; font-size: 11px;" onclick="window.app.quickVaultEnv('${escapeHtml(s.server)}', '${escapeHtml(s.key)}')">Configure in Keychain</button>
           ` : isMissing ? `
-            <button class="btn btn-primary" style="padding: 2px 8px; font-size: 11px;" onclick="window.app.quickVaultEnv('${escapeHtml(s.server)}', '${escapeHtml(s.key)}')">➕ Re-add Key</button>
+            <button class="btn btn-primary" style="padding: 2px 8px; font-size: 11px;" onclick="window.app.quickVaultEnv('${escapeHtml(s.server)}', '${escapeHtml(s.key)}')">Re-add Key</button>
             <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 11px; color: var(--red-400);" onclick="window.app.removeSecretFromConfig('${escapeHtml(s.server)}', '${escapeHtml(s.key)}')">Remove from Config</button>
           ` : !s.is_vault ? `
-            <button class="btn btn-primary" style="padding: 2px 8px; font-size: 11px;" onclick="window.app.quickVaultEnv('${escapeHtml(s.server)}', '${escapeHtml(s.key)}')">🔒 Move to Keychain</button>
+            <button class="btn btn-primary" style="padding: 2px 8px; font-size: 11px;" onclick="window.app.quickVaultEnv('${escapeHtml(s.server)}', '${escapeHtml(s.key)}')">Move to Keychain</button>
           ` : `
             <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 11px; color: var(--red-400);" onclick="window.app.deleteVaultSecret('${escapeHtml(s.key)}', '${escapeHtml(s.server)}')">Delete Key</button>
           `}
@@ -112,7 +112,7 @@ export function renderSecrets(): string {
     <!-- Action Drawer / Store New Secret -->
     <div class="bento-card" style="margin-bottom: 20px; padding: 14px 18px; border-color: rgba(59, 130, 246, 0.3);">
       <div style="font-size: 13.5px; font-weight: 700; color: var(--text-main); margin-bottom: 10px;">
-        🔑 Store New Secret in OS Keychain
+        Store New Secret in OS Keychain
       </div>
       <div style="display: grid; grid-template-columns: 200px 1fr 140px auto; gap: 10px; align-items: center;">
         <input type="text" class="form-input" id="vault-new-key" placeholder="Key identifier, e.g. github_token" style="font-size: 12px;">

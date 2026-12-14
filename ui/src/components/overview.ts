@@ -14,7 +14,7 @@ export function renderOverview(): string {
         <div style="font-size: 14px; color: var(--text-main); font-weight: 600; margin-bottom: 6px;">No Upstream MCP Servers Connected</div>
         <div style="font-size: 12px; margin-bottom: 16px;">Initialize connections by adding a server or syncing existing IDE configurations.</div>
         <div style="display: flex; gap: 8px; justify-content: center;">
-          <button class="btn btn-primary" onclick="window.app.openTemplateCatalog()">✨ Browse Templates</button>
+          <button class="btn btn-primary" onclick="window.app.openTemplateCatalog()">Browse Templates</button>
           <button class="btn btn-ghost" onclick="window.app.openAddServerModal()">+ Add Custom</button>
           <button class="btn btn-ghost" onclick="window.app.openImportModal()">Sync from IDEs</button>
         </div>
@@ -52,13 +52,7 @@ export function renderOverview(): string {
   }
 
   const logsHtml = state.eventLogs.length === 0 ? `
-    <div class="feed-row" style="grid-template-columns: 80px 100px 1fr 100px 80px;">
-      <span style="color: var(--text-dim);">ready</span>
-      <span style="color: var(--cyan-400); font-weight: 600;">SSE</span>
-      <span style="color: var(--text-main);">/v1/resources/updates stream active</span>
-      <span style="color: var(--green-400);">CONNECTED</span>
-      <span style="color: var(--amber-300); text-align: right;">0.0ms</span>
-    </div>
+    <div style="padding: 14px; color: var(--text-dim); text-align: center;">No events recorded yet.</div>
   ` : state.eventLogs.map(l => `
     <div class="feed-row" style="grid-template-columns: 80px 100px 1fr 100px 80px;">
       <span style="color: var(--text-dim);">${escapeHtml(l.time)}</span>
@@ -104,9 +98,9 @@ export function renderOverview(): string {
   const isCollapsed = state.clientsCollapsed;
 
   const clientsHeaderBadge = attachedClientsCount > 0
-    ? `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1);">⚡ ${attachedClientsCount} Connected</span>`
+    ? `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1);">${attachedClientsCount} Connected</span>`
     : detectedClientsCount > 0
-    ? `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.1);">○ ${detectedClientsCount} Ready to Connect</span>`
+    ? `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.1);">${detectedClientsCount} Ready to Connect</span>`
     : `<span class="brand-badge" style="color: var(--text-dim);">No Apps Detected</span>`;
 
   const profiles = Object.keys(state.config.profiles || {});
@@ -161,12 +155,12 @@ export function renderOverview(): string {
       ? `
         <div style="display: flex; align-items: center; gap: 4px;" onclick="event.stopPropagation();">
           ${profiles.length > 0 ? `
-            <select id="overview-client-prof-${escapeHtml(c.id)}" class="form-input" style="font-size: 10px; padding: 1px 4px; height: 22px; width: 85px;" title="Select constellation profile">
+            <select id="overview-client-prof-${escapeHtml(c.id)}" class="form-input" style="font-size: 10px; padding: 1px 4px; height: 22px; width: 85px;" title="Select profile">
               <option value="" ${!activeProfile ? 'selected' : ''}>All Tools</option>
               ${profileOptions}
             </select>
           ` : ''}
-          <button class="btn btn-primary" style="padding: 2px 7px; font-size: 10px;" onclick="window.app.attachClient('${escapeHtml(c.id)}')">⚡ Connect</button>
+          <button class="btn btn-primary" style="padding: 2px 7px; font-size: 10px;" onclick="window.app.attachClient('${escapeHtml(c.id)}')">Connect</button>
         </div>
       `
       : '';
@@ -197,17 +191,15 @@ export function renderOverview(): string {
   }).join('');
 
   const clientsSectionHtml = `
-    <div class="bento-card" style="margin-top: 18px; padding: 12px 16px; border-color: rgba(245, 158, 11, 0.25); background: rgba(18, 24, 38, 0.4);">
+    <div class="bento-card" style="margin-top: 18px; padding: 12px 16px;">
       <div style="display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;" onclick="window.app.toggleClientsCollapse()">
         <div style="display: flex; align-items: center; gap: 10px;">
-          <span style="font-size: 13.5px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
-            <span>⚡ 1-Click AI Client Integrations</span>
-          </span>
+          <span style="font-size: 13.5px; font-weight: 700; color: var(--text-main);">AI Client Integrations</span>
           ${clientsHeaderBadge}
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
-          <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 11px;" onclick="event.stopPropagation(); window.app.refreshClients()">⟳ Scan</button>
-          <span style="font-size: 12px; color: var(--text-dim);">${isCollapsed ? '▼ Show' : '▲ Hide'}</span>
+          <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 11px;" onclick="event.stopPropagation(); window.app.refreshClients()">Scan</button>
+          <span style="font-size: 12px; color: var(--text-dim);">${isCollapsed ? 'Show' : 'Hide'}</span>
         </div>
       </div>
 
@@ -217,7 +209,7 @@ export function renderOverview(): string {
             <div style="display: flex; gap: 4px; flex-wrap: wrap;">
               ${categoryTabs}
             </div>
-            <input type="text" class="form-input" style="font-size: 10.5px; padding: 2px 8px; width: 140px; height: 22px; border-radius: 100px;" placeholder="🔍 Search..." value="${escapeHtml(state.clientSearchQuery || '')}" onclick="event.stopPropagation();" oninput="window.app.setClientSearchQuery(this.value)">
+            <input type="text" class="form-input" style="font-size: 10.5px; padding: 2px 8px; width: 140px; height: 22px; border-radius: 100px;" placeholder="Search..." value="${escapeHtml(state.clientSearchQuery || '')}" onclick="event.stopPropagation();" oninput="window.app.setClientSearchQuery(this.value)">
           </div>
           <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 8px;">
             ${miniClientPills}
@@ -240,14 +232,14 @@ export function renderOverview(): string {
         <div class="stat-sub">${etagSubStr}</div>
       </div>
       <div class="bento-card col-3">
-        <div class="stat-label">Tasks &amp; HITL State</div>
-        <div class="stat-value" style="color: ${inputReqTasks > 0 ? 'var(--amber-400)' : 'var(--green-400)'};">${inputReqTasks > 0 ? `${inputReqTasks} Action Req` : `${activeTasks} Active`}</div>
-        <div class="stat-sub">${inputReqTasks > 0 ? 'Awaiting Human-in-the-Loop decision' : `${tasks.length} total registered tasks`}</div>
+        <div class="stat-label">Tasks &amp; Approvals</div>
+        <div class="stat-value" style="color: ${inputReqTasks > 0 ? 'var(--amber-400)' : 'var(--green-400)'};">${inputReqTasks > 0 ? `${inputReqTasks} Pending` : `${activeTasks} Active`}</div>
+        <div class="stat-sub">${inputReqTasks > 0 ? 'Awaiting operator approval' : `${tasks.length} total registered tasks`}</div>
       </div>
       <div class="bento-card col-3">
         <div class="stat-label">Connected Upstreams</div>
-        <div class="stat-value" style="color: var(--green-400);">${warmCount} Active</div>
-        <div class="stat-sub">${warmCount > 0 ? 'Persistent worker task channels' : 'No active upstream servers'}</div>
+        <div class="stat-value" style="color: var(--green-400);">${warmCount}</div>
+        <div class="stat-sub">${warmCount > 0 ? 'Configured upstream servers' : 'No active upstream servers'}</div>
       </div>
     </div>
 
@@ -255,7 +247,7 @@ export function renderOverview(): string {
 
     <div style="display: flex; justify-content: space-between; align-items: center; margin: 24px 0 12px;">
       <div style="font-size: 15px; font-weight: 700; color: var(--text-main);">Connected Upstream Servers</div>
-      <button class="btn btn-ghost" onclick="window.app.switchTab('servers')">Manage All (${warmCount}) →</button>
+      <button class="btn btn-ghost" onclick="window.app.switchTab('servers')">Manage All (${warmCount})</button>
     </div>
 
     <div class="bento-grid" style="margin-bottom: 24px;">
@@ -263,7 +255,7 @@ export function renderOverview(): string {
     </div>
 
     <div style="font-size: 15px; font-weight: 700; color: var(--text-main); margin-bottom: 12px;">
-      Live Control Plane Event Stream
+      Recent Events
     </div>
     <div style="background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; font-family: var(--ff-mono); font-size: 11.5px;">
       <div style="display: grid; grid-template-columns: 80px 100px 1fr 100px 80px; padding: 8px 14px; background: var(--surface-hover); border-bottom: 1px solid var(--border); color: var(--text-muted); font-weight: 600;">

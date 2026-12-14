@@ -91,7 +91,7 @@ export function renderAliases(): string {
         <input type="text" class="form-input" id="alias-summary" aria-label="Alias summary" placeholder="Optional custom description / prompt instruction (e.g. Fast hybrid code search)" style="font-size: 12px;">
         <label id="alias-passthrough-container" style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-main); cursor: pointer; user-select: none; white-space: nowrap;">
           <input type="checkbox" id="alias-passthrough" style="accent-color: var(--amber-400); cursor: pointer;">
-          <span>⚡ Native Passthrough Tool</span>
+          <span>Native Passthrough Tool</span>
         </label>
       </div>
       ${renderReversibilityEditor()}

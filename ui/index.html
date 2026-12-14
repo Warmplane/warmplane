@@ -3,19 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Warmplane Control Deck</title>
+  <title>Warmplane</title>
   <link rel="stylesheet" href="./src/styles/theme.css">
   <style>
-    .ambient-glow {
-      position: fixed;
-      top: -150px;
-      right: 15%;
-      width: 450px;
-      height: 450px;
-      background: radial-gradient(circle, rgba(245, 158, 11, 0.07) 0%, rgba(12, 13, 16, 0) 70%);
-      pointer-events: none;
-      z-index: 0;
-    }
 
     aside.sidebar {
       width: 240px;
@@ -155,31 +145,26 @@
 </head>
 <body>
 
-  <div class="ambient-glow"></div>
-
   <!-- SIDEBAR -->
   <aside class="sidebar">
     <div class="brand">
       <div class="brand-icon">W</div>
-      <div>
-        <div style="font-weight: 800; font-size: 13px; letter-spacing: 0.5px;">WARMPLANE</div>
-        <div style="font-size: 10px; color: var(--text-dim);">CONTROL DECK</div>
-      </div>
-      <span class="brand-badge" style="margin-left: auto;">v0.35.0</span>
+      <div style="font-weight: 700; font-size: 14px;">Warmplane</div>
+      <span style="margin-left: auto; font-size: 11px; color: var(--text-dim); font-family: var(--ff-mono);">v0.35.0</span>
     </div>
 
-    <div class="nav-group-label">Mission Control</div>
+    <div class="nav-group-label">Runtime</div>
     <div class="nav-item active" data-tab="overview" onclick="window.app.switchTab('overview')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
-      Overview Cockpit
+      Overview
     </div>
     <div class="nav-item" data-tab="servers" onclick="window.app.switchTab('servers')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"></rect><rect x="2" y="14" width="20" height="8" rx="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
-      Server Hub
+      Servers
     </div>
     <div class="nav-item" data-tab="playground" onclick="window.app.switchTab('playground')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
-      MCP Playground
+      Playground
     </div>
     <div class="nav-item" data-tab="tasks" onclick="window.app.switchTab('tasks')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg>
@@ -194,7 +179,7 @@
     <div class="nav-group-label" style="margin-top: 14px;">Governance</div>
     <div class="nav-item" data-tab="audit" onclick="window.app.switchTab('audit')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-      WORM Audit Trail
+      Audit Trail
     </div>
     <div class="nav-item" data-tab="policy" onclick="window.app.switchTab('policy')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
@@ -206,19 +191,15 @@
     </div>
     <div class="nav-item" data-tab="aliases" onclick="window.app.switchTab('aliases')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>
-      Alias Studio
+      Aliases
     </div>
     <div class="nav-item" data-tab="profiles" onclick="window.app.switchTab('profiles')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-      Profiles Studio
+      Profiles
     </div>
 
-    <div style="margin-top: auto; padding: 10px; background: var(--surface-card); border-radius: var(--radius-sm); border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-size: 11px;">
-      <span style="display: flex; align-items: center; gap: 6px;">
-        <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--green-400);"></span>
-        <span id="daemon-port-label">Daemon</span>
-      </span>
-      <span style="color: var(--green-400); font-weight: 700;">WARM</span>
+    <div style="margin-top: auto; padding: 8px 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--text-dim);">
+      <span id="daemon-port-label">Daemon</span>
     </div>
   </aside>
 
@@ -226,9 +207,9 @@
   <main class="main-wrapper">
     <header class="top-bar">
       <div style="display: flex; align-items: center; gap: 14px;">
-        <div style="font-size: 16px; font-weight: 700; color: var(--text-main);" id="top-title">Overview Cockpit</div>
+        <div style="font-size: 16px; font-weight: 700; color: var(--text-main);" id="top-title">Overview</div>
         <div style="display: flex; align-items: center; gap: 6px; background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px 8px;">
-          <span style="font-size: 11px; color: var(--text-dim); font-weight: 600;">PROFILE:</span>
+          <span style="font-size: 11px; color: var(--text-dim); font-weight: 600;">Profile:</span>
           <select id="top-profile-selector" class="form-input" style="height: 24px; padding: 0 6px; font-size: 11.5px; border: none; background: transparent; color: var(--amber-400); font-weight: 600; cursor: pointer;" onchange="window.app.setActiveProfile(this.value || null)">
             <option value="">All Servers (Unrestricted)</option>
           </select>
@@ -245,7 +226,7 @@
           Add Custom
         </button>
         <button class="btn btn-primary" onclick="window.app.openTemplateCatalog()">
-          ✨ Browse Templates
+          Browse Templates
         </button>
       </div>
     </header>
@@ -284,7 +265,7 @@
       </div>
       <div id="modal-srv-template-banner" style="background: var(--surface-card); border: 1px dashed var(--border); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;">
         <div style="font-size: 11.5px; color: var(--text-muted);">Looking for popular pre-configured servers (Postgres, GitHub, Playwright, etc.)?</div>
-        <button class="btn btn-primary" style="font-size: 11px; padding: 3px 8px;" onclick="window.app.openTemplateCatalog()">Browse 25 Templates →</button>
+        <button class="btn btn-primary" style="font-size: 11px; padding: 3px 8px;" onclick="window.app.openTemplateCatalog()">Browse Templates</button>
       </div>
       <div class="form-group">
         <label class="form-label">Server Identifier</label>
@@ -307,12 +288,12 @@
       </div>
       <div class="form-group">
         <label class="trust-checkbox"><input type="checkbox" id="modal-srv-require-tool-pins"> Require reviewed tool definitions</label>
-        <p class="tool-pin-feedback">Tools stay quarantined until their definitions are approved under Security Governance &amp; Redaction.</p>
+        <p class="tool-pin-feedback">Tools stay quarantined until their definitions are approved under Policy &amp; Redaction.</p>
       </div>
 
       <details style="margin-top: 14px; background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px;">
         <summary style="font-size: 11.5px; font-weight: 600; color: var(--amber-400); cursor: pointer;">
-          🛡️ Fault Tolerance &amp; Process Supervision (Optional)
+          Fault Tolerance &amp; Process Supervision (Optional)
         </summary>
         <div style="margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
           <div>
@@ -369,12 +350,9 @@
     <div class="modal-box" style="width: 880px; max-width: 95vw; max-height: 88vh; display: flex; flex-direction: column;">
       <div class="modal-header" style="margin-bottom: 12px;">
         <div>
-          <div class="modal-title" style="display: flex; align-items: center; gap: 8px;">
-            <span>✨ MCP Server Template Catalog</span>
-            <span class="brand-badge">25 Curated Servers</span>
-          </div>
+          <div class="modal-title">Server Templates</div>
           <div style="font-size: 11.5px; color: var(--text-dim); margin-top: 2px;">
-            1-Click configurations for the most popular tools, browsers, databases, and services in the MCP ecosystem.
+            Pre-configured templates for common MCP servers.
           </div>
         </div>
         <button class="btn btn-ghost" onclick="window.app.closeModals()" style="padding: 2px 6px;">✕</button>
@@ -431,7 +409,7 @@
   <div class="modal-backdrop" id="modal-add-profile" onclick="if(event.target === this) window.app.closeModals()">
     <div class="modal-box" style="width: 520px;">
       <div class="modal-header">
-        <div class="modal-title" id="modal-prof-title">Create Server Constellation Profile</div>
+        <div class="modal-title" id="modal-prof-title">Create Profile</div>
         <button class="btn btn-ghost" onclick="window.app.closeModals()" style="padding: 2px 6px;">✕</button>
       </div>
       <input type="hidden" id="modal-prof-mode" value="create">
@@ -450,11 +428,11 @@
         </div>
       </div>
       <div style="border-top: 1px solid var(--border); padding-top: 12px; margin-top: 14px;">
-        <div style="font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
-          <span>🛡️</span> Profile Governance Policy Overrides (Optional)
+        <div style="font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 4px;">
+          Profile Policy Overrides (Optional)
         </div>
         <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 12px;">
-          Define custom allow/deny wildcards and human-in-the-loop triggers for this profile constellation (comma-separated).
+          Define custom allow/deny wildcards and approval triggers for this profile (comma-separated).
         </div>
         <div class="form-group" style="margin-bottom: 8px;">
           <label class="form-label" style="color: var(--green-400);">Allow List Patterns</label>
@@ -530,10 +508,7 @@
   <div class="modal-backdrop" id="modal-task-inspector" onclick="if(event.target === this) window.app.closeModals()">
     <div class="modal-box" style="width: 640px; max-height: 85vh; display: flex; flex-direction: column;">
       <div class="modal-header" style="margin-bottom: 12px;">
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <span style="font-size: 16px;">🔍</span>
-          <div class="modal-title" id="modal-task-title">Task Inspector</div>
-        </div>
+        <div class="modal-title" id="modal-task-title">Task Inspector</div>
         <button class="btn btn-ghost" onclick="window.app.closeModals()" style="padding: 2px 6px;">✕</button>
       </div>
       <div id="modal-task-body" style="overflow-y: auto; flex: 1; padding-right: 4px;">

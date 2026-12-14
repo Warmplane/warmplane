@@ -49,7 +49,7 @@ export function renderPolicy(): string {
     <div style="color: var(--text-dim); font-size: 12px;">${isProfileScope ? 'No profile human-in-the-loop triggers configured' : 'No human-in-the-loop approval rules configured'}</div>
   ` : requireApproval.map((ap, i) => `
     <div style="display: flex; justify-content: space-between; align-items: center; background: var(--surface); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);">
-      <span style="font-family: var(--ff-mono); font-size: 12px; color: var(--amber-400);">🛡️ ${escapeHtml(ap)}</span>
+      <span style="font-family: var(--ff-mono); font-size: 12px; color: var(--amber-400);">${escapeHtml(ap)}</span>
       <button class="btn btn-ghost" style="padding: 2px 6px; font-size: 11px; color: var(--red-400);" onclick="window.app.removePolicyRule('requireApproval', ${i})">✕</button>
     </div>
   `).join('');
@@ -65,15 +65,12 @@ export function renderPolicy(): string {
 
   const scopeBannerHtml = isProfileScope ? `
     <div class="bento-card" style="margin-bottom: 16px; background: rgba(245, 158, 11, 0.05); border: 1px solid rgba(245, 158, 11, 0.3); display: flex; justify-content: space-between; align-items: center;">
-      <div style="display: flex; align-items: center; gap: 10px;">
-        <span style="font-size: 18px;">🛡️</span>
-        <div>
-          <div style="font-size: 13px; font-weight: 700; color: var(--amber-400);">
-            Viewing &amp; Editing Policy for Profile Constellation: <code style="font-size: 13px; color: var(--text-main);">${escapeHtml(activeProfName!)}</code>
-          </div>
-          <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">
-            Rules defined here apply specifically when requests target this profile. Deny and HITL rules are strictly additive with global rules.
-          </div>
+      <div>
+        <div style="font-size: 13px; font-weight: 700; color: var(--amber-400);">
+          Policy for Profile: <code style="font-size: 13px; color: var(--text-main);">${escapeHtml(activeProfName!)}</code>
+        </div>
+        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">
+          Rules defined here apply specifically when requests target this profile. Deny and approval rules are strictly additive with global rules.
         </div>
       </div>
       <button class="btn btn-ghost" style="font-size: 11px; padding: 4px 10px;" onclick="window.app.setActiveProfile(null)">Switch to Global Policy</button>
@@ -91,13 +88,13 @@ export function renderPolicy(): string {
   const constellationBoundaryHtml = isProfileScope ? `
     <div class="bento-card" style="margin-bottom: 16px; border: 1px solid rgba(245, 158, 11, 0.2); background: rgba(0, 0, 0, 0.2);">
       <div class="stat-header" style="display: flex; justify-content: space-between; align-items: center;">
-        <span class="stat-label" style="color: var(--amber-400);">Constellation Server Boundaries (Profile: ${escapeHtml(activeProfName!)})</span>
+        <span class="stat-label" style="color: var(--amber-400);">Server Boundaries (${escapeHtml(activeProfName!)})</span>
         <span style="font-size: 11px; color: var(--text-dim);">${includedServers.length} of ${allServerKeys.length} servers active</span>
       </div>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 10px;">
         <div style="background: var(--surface); padding: 10px; border-radius: var(--radius-sm); border: 1px solid var(--border);">
           <div style="font-size: 11px; font-weight: 600; color: var(--green-400); text-transform: uppercase; margin-bottom: 6px;">
-            ✔ Included Servers (${includedServers.length})
+            Included Servers (${includedServers.length})
           </div>
           <div style="display: flex; flex-wrap: wrap; gap: 6px;">
             ${includedServers.length > 0 ? includedServers.map(s => `
@@ -110,7 +107,7 @@ export function renderPolicy(): string {
 
         <div style="background: var(--surface); padding: 10px; border-radius: var(--radius-sm); border: 1px solid var(--border);">
           <div style="font-size: 11px; font-weight: 600; color: var(--amber-400); text-transform: uppercase; margin-bottom: 6px;">
-            🚫 Excluded Servers (${excludedServers.length}) · Implicitly Denied
+            Excluded Servers (${excludedServers.length}) · Denied
           </div>
           <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
             ${excludedServers.length > 0 ? excludedServers.map(s => `
@@ -118,7 +115,7 @@ export function renderPolicy(): string {
                 ${escapeHtml(s)}
                 <button style="background: none; border: none; color: var(--amber-400); font-size: 10px; cursor: pointer; padding: 0 2px;" title="Include in profile" onclick="window.app.toggleServerInProfile('${escapeHtml(activeProfName!)}', '${escapeHtml(s)}', true)">+</button>
               </span>
-            `).join('') : '<span style="font-size: 11px; color: var(--text-dim);">All servers included in constellation</span>'}
+            `).join('') : '<span style="font-size: 11px; color: var(--text-dim);">All servers included</span>'}
           </div>
         </div>
       </div>

@@ -509,7 +509,7 @@ ChatOps callbacks acknowledge valid tokens immediately and execute in the backgr
 
 ### Configure Alias Reversibility
 
-Reversibility contracts are attached to capability aliases. They can be edited in the Control Deck's **Facade & Alias Studio** or through `POST /v1/config/alias`:
+Reversibility contracts are attached to capability aliases. They can be edited in the Web UI's **Aliases** tab or through `POST /v1/config/alias`:
 
 ```json
 {

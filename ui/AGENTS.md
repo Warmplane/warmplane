@@ -1,6 +1,6 @@
 # UI Architecture & Agent Guidelines (`ui/AGENTS.md`)
 
-> **Purpose:** This file defines the frontend stack, design system, build workflow, and rules for AI agents modifying the Warmplane Control Deck web UI.
+> **Purpose:** This file defines the frontend stack, design system, build workflow, and rules for AI agents modifying the Warmplane web UI.
 
 ---
 

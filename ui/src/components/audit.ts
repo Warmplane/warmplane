@@ -19,16 +19,14 @@ function renderVerificationBadge(report: VerificationReport | null): string {
   if (!report) {
     return `
       <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.verifyAuditChain()">
-        🛡️ Verify Cryptographic Hash Chain
+        Verify Hash Chain
       </button>
     `;
   }
   const rgb = report.is_valid ? '34, 197, 94' : '239, 68, 68';
   const color = report.is_valid ? 'var(--green-400)' : 'var(--red-400)';
-  const icon = report.is_valid ? '🛡️' : '⚠️';
   return `
     <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: rgba(${rgb}, 0.1); border: 1px solid rgba(${rgb}, 0.3); border-radius: var(--radius-sm); font-size: 11.5px; color: ${color};">
-      <span>${icon}</span>
       <span style="font-weight: 600;">${verificationLabel(report)}</span>
     </div>
   `;
@@ -83,20 +81,19 @@ export function renderAudit(): string {
     .join('');
 
   const filterToolbarHtml = `
-    <div class="bento-card" style="padding: 14px 16px; margin-bottom: 16px; background: rgba(18, 24, 38, 0.7); border: 1px solid var(--border);">
+    <div style="margin-bottom: 16px;">
       <div style="display: grid; grid-template-columns: 2fr 1fr 1.2fr 1.2fr auto auto; gap: 10px; align-items: center;">
         <!-- Full-text search input -->
-        <div style="position: relative;">
+        <div>
           <input 
             type="text" 
             id="audit-search-input" 
             class="form-input" 
-            style="width: 100%; padding-left: 28px; font-size: 12px; height: 32px;"
+            style="width: 100%; font-size: 12px; height: 32px;"
             placeholder="Search trace, actor, capability, hash, error..." 
             value="${escapeHtml(filters.search)}"
             oninput="window.app.handleAuditSearchInput(this.value)"
           />
-          <span style="position: absolute; left: 8px; top: 7px; font-size: 12px; color: var(--text-dim);">🔍</span>
         </div>
 
         <!-- Status Filter -->
@@ -107,11 +104,11 @@ export function renderAudit(): string {
             onchange="window.app.handleAuditStatusFilter(this.value)"
           >
             <option value="all" ${filters.status === 'all' ? 'selected' : ''}>All Statuses</option>
-            <option value="success" ${filters.status === 'success' ? 'selected' : ''}>🟢 Success</option>
-            <option value="denied" ${filters.status === 'denied' ? 'selected' : ''}>🔴 Denied</option>
-            <option value="intercepted" ${filters.status === 'intercepted' ? 'selected' : ''}>🟡 HITL Intercept</option>
-            <option value="failed" ${filters.status === 'failed' ? 'selected' : ''}>❌ Failed</option>
-            <option value="cancelled" ${filters.status === 'cancelled' ? 'selected' : ''}>⚪ Cancelled</option>
+            <option value="success" ${filters.status === 'success' ? 'selected' : ''}>Success</option>
+            <option value="denied" ${filters.status === 'denied' ? 'selected' : ''}>Denied</option>
+            <option value="intercepted" ${filters.status === 'intercepted' ? 'selected' : ''}>Approval Intercept</option>
+            <option value="failed" ${filters.status === 'failed' ? 'selected' : ''}>Failed</option>
+            <option value="cancelled" ${filters.status === 'cancelled' ? 'selected' : ''}>Cancelled</option>
           </select>
         </div>
 
@@ -227,7 +224,6 @@ export function renderAudit(): string {
   if (events.length === 0) {
     eventRowsHtml = `
       <div style="padding: 48px 24px; text-align: center; color: var(--text-dim); background: var(--surface-card); border-radius: var(--radius-md); border: 1px dashed var(--border);">
-        <div style="font-size: 28px; margin-bottom: 8px;">🔍</div>
         <div style="font-size: 14px; font-weight: 600; color: var(--text-main); margin-bottom: 4px;">No Matching Audit Events</div>
         <div style="font-size: 12px; max-width: 420px; margin: 0 auto;">No audit records match your currently selected filters. Try broadening your search or resetting filters.</div>
         <button class="btn btn-ghost" style="margin-top: 14px; font-size: 11.5px;" onclick="window.app.clearAuditFilters()">Reset Filters</button>
@@ -269,7 +265,7 @@ export function renderAudit(): string {
                 onclick="window.app.selectAuditEvent('${escapeHtml(e.id)}')"
                 title="Inspect event details & cryptographic payload"
               >
-                Inspect 🔍
+                Inspect
               </button>
             </div>
           </div>
@@ -303,8 +299,7 @@ export function renderAudit(): string {
         <div class="bento-card" style="width: 100%; max-width: 720px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; background: #0f172a; border: 1px solid var(--border); box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
           <!-- Modal Header -->
           <div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--border);">
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <span style="font-size: 16px;">🔒</span>
+            <div>
               <h2 style="font-size: 15px; font-weight: 700; color: var(--text-main); margin: 0;">Audit Event Details (${escapeHtml(selectedEvent.id)})</h2>
             </div>
             <button class="btn btn-ghost" style="padding: 4px 8px; font-size: 14px;" onclick="window.app.selectAuditEvent(null)">✕</button>
