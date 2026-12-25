@@ -3,6 +3,7 @@ import { AppState, store } from '../state';
 import { api } from '../api';
 import type { McpServerConfig, ServerStatus } from '../api';
 import { findTemplateForServer } from '../templates';
+import { clientTransportLabel, filterClientApps, renderClientProfileOptions } from './client-list';
 
 export function renderOpenApiStatus(status: ServerStatus | undefined, remote: boolean): string {
   const source = status?.remote_spec || remote ? 'Remote spec' : 'Local spec';
@@ -217,53 +218,27 @@ export function renderServers(): string {
 }
 
 export function renderServerClientRows(state: AppState): string {
-  const clients = state.clients || [];
   const profiles = Object.keys(state.config.profiles || {});
   const currentCategory = state.clientFilterCategory || 'all';
-  const searchQuery = (state.clientSearchQuery || '').toLowerCase().trim();
-
-  const filteredClients = clients.filter(c => {
-    if (searchQuery) {
-      const matchName = c.name.toLowerCase().includes(searchQuery);
-      const matchId = c.id.toLowerCase().includes(searchQuery);
-      const matchCat = c.category.toLowerCase().includes(searchQuery);
-      const matchPath = c.config_path.toLowerCase().includes(searchQuery);
-      if (!matchName && !matchId && !matchCat && !matchPath) return false;
-    }
-
-    if (currentCategory === 'connected') return c.is_attached;
-    if (currentCategory === 'ready') return c.config_exists || c.app_installed;
-    if (currentCategory === 'ides') return c.category.toLowerCase().includes('ide') || c.category.toLowerCase().includes('extension');
-    if (currentCategory === 'agents') return c.category.toLowerCase().includes('agent') || c.category.toLowerCase().includes('cli') || c.category.toLowerCase().includes('platform');
-    return true;
-  });
+  const searchQuery = (state.clientSearchQuery || '').trim();
+  const filteredClients = filterClientApps(state, true);
 
   if (filteredClients.length === 0) {
     return `<div style="padding: 24px; text-align: center; color: var(--text-dim); font-size: 12px;">No AI clients match the filter "${escapeHtml(searchQuery || currentCategory)}".</div>`;
   }
 
   return filteredClients.map(c => {
-    const isAttached = c.is_attached;
-    const isDetected = c.config_exists;
-    const isInstalled = c.app_installed;
+    const statusBadge = c.is_attached
+      ? `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1);">Connected · ${clientTransportLabel(c)}${c.attached_profile ? ` · ${escapeHtml(c.attached_profile)}` : ''}</span>`
+      : c.config_exists
+      ? `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.08);">Ready</span>`
+      : c.app_installed
+      ? `<span class="brand-badge" style="color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.25);">Installed</span>`
+      : `<span class="brand-badge" style="color: var(--text-dim); border-color: rgba(255, 255, 255, 0.1);">Not Found</span>`;
 
-    let statusBadge = `<span class="brand-badge" style="color: var(--text-dim); border-color: rgba(255, 255, 255, 0.1);">Not Found</span>`;
-    if (isAttached) {
-      const profText = c.attached_profile ? ` · ${c.attached_profile}` : '';
-      const transportText = c.attached_transport === 'http' ? 'HTTP' : 'stdio';
-      statusBadge = `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1);">Connected · ${transportText}${escapeHtml(profText)}</span>`;
-    } else if (isDetected) {
-      statusBadge = `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.08);">Ready</span>`;
-    } else if (isInstalled) {
-      statusBadge = `<span class="brand-badge" style="color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.25);">Installed</span>`;
-    }
+    const profileOptions = renderClientProfileOptions(c, profiles, state.activeProfile, 'Profile: ');
 
-    const activeProfile = state.activeProfile;
-    const profileOptions = profiles.map(p => `
-      <option value="${escapeHtml(p)}" ${activeProfile === p || c.attached_profile === p ? 'selected' : ''}>Profile: ${escapeHtml(p)}</option>
-    `).join('');
-
-    const actionBtn = isAttached
+    const actionBtn = c.is_attached
       ? `<button class="btn btn-ghost" style="padding: 3px 10px; font-size: 11px; color: var(--red-400); border-color: rgba(248, 113, 113, 0.3);" onclick="window.app.detachClient('${escapeHtml(c.id)}')">Disconnect</button>`
       : `<button class="btn btn-primary" style="padding: 3px 10px; font-size: 11px;" onclick="window.app.attachClient('${escapeHtml(c.id)}')">Connect</button>`;
 
@@ -285,7 +260,7 @@ export function renderServerClientRows(state: AppState): string {
         </div>
 
         <div>
-          ${profiles.length > 0 && !isAttached ? `
+          ${profiles.length > 0 && !c.is_attached ? `
             <select id="client-prof-${escapeHtml(c.id)}" class="form-input" style="font-size: 10.5px; padding: 2px 6px; height: 26px; width: 100%;">
               <option value="">All Tools (Default)</option>
               ${profileOptions}

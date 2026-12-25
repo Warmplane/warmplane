@@ -75,17 +75,10 @@ export function renderPlayground(): string {
     </div>
   `;
 
-  if (mode === 'resources') {
+  if (mode === 'resources' || mode === 'prompts') {
     return `
       ${modeSwitcherHtml}
-      ${renderResourcesPlayground(state)}
-    `;
-  }
-
-  if (mode === 'prompts') {
-    return `
-      ${modeSwitcherHtml}
-      ${renderPromptsPlayground(state)}
+      ${renderCatalogPlayground(state, mode)}
     `;
   }
 
@@ -389,104 +382,46 @@ function renderToolsPlayground(state: any): string {
   `;
 }
 
-function renderResourcesPlayground(state: any): string {
-  const resources = state.resources || [];
-  const resQuery = (state.playgroundFilters?.resources || '').trim();
-  const q = resQuery.toLowerCase();
-  const visibleResources = q
-    ? resources.filter((r: any) => [r.id, r.name, r.uri, r.server].some(v => v && v.toLowerCase().includes(q)))
-    : resources;
-  const resHidden = state.resourcesHiddenByPolicy || 0;
-  const selectedId = state.selectedResourceId || (resources.length > 0 ? resources[0].id : null);
-  const selectedRes = resources.find((r: any) => r.id === selectedId);
-  const isReading = state.resourceExecution?.status === 'running';
-  const result = state.resourceExecution?.result ?? null;
-
-  const resListHtml = renderResourceList(visibleResources, selectedId, q ? `No resources match "${resQuery}"` : 'No resources exposed by connected MCP servers.');
-
+function renderResourceBody(selectedRes: any): string {
   return `
-    <div style="display: grid; grid-template-columns: 340px 1fr; gap: 16px; height: calc(100vh - 165px);">
-      ${renderCatalogSidebar(resources.length, resHidden, resListHtml, 'pg-res-list', 'filterResources', 'resource', resQuery)}
-
-      <!-- Right Panel: Resource Content Reader & Metadata Inspector -->
-      <div style="background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; overflow: hidden;">
-        <div style="padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
-          <div>
-            <div style="font-size: 15px; font-weight: 700; color: var(--text-main); font-family: var(--ff-mono);">
-              ${escapeHtml(selectedRes ? (selectedRes.name || selectedRes.id) : 'No Resource Selected')}
-            </div>
-            <div style="font-size: 11.5px; color: var(--cyan-400); font-family: var(--ff-mono);">
-              ${escapeHtml(selectedRes ? selectedRes.uri : 'Select a resource from the list to read live content')}
-            </div>
-          </div>
-          <button class="btn btn-primary" onclick="window.app.executeReadResource()" ${selectedRes && !isReading ? '' : 'disabled'}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-            ${isReading ? 'Reading…' : 'Read Resource Content'}
-          </button>
+    ${selectedRes ? `
+      <div style="background: rgba(0,0,0,0.25); padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); margin-bottom: 14px;">
+        <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; margin-bottom: 6px;">Resource Metadata</div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 11.5px;">
+          <div><span style="color: var(--text-muted);">Server:</span> <strong style="color: var(--text-main);">${escapeHtml(selectedRes.server)}</strong></div>
+          <div><span style="color: var(--text-muted);">MIME Type:</span> <strong style="color: var(--text-main);">${escapeHtml(selectedRes.mime_type || 'text/plain')}</strong></div>
         </div>
-
-        <div style="flex: 1; display: grid; grid-template-columns: 1fr 1fr; overflow: hidden;">
-          <!-- Request / Distillation Parameters -->
-          <div style="padding: 16px; border-right: 1px solid var(--border); overflow-y: auto;">
-            ${selectedRes ? `
-              <div style="background: rgba(0,0,0,0.25); padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); margin-bottom: 14px;">
-                <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; margin-bottom: 6px;">Resource Metadata</div>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 11.5px;">
-                  <div><span style="color: var(--text-muted);">Server:</span> <strong style="color: var(--text-main);">${escapeHtml(selectedRes.server)}</strong></div>
-                  <div><span style="color: var(--text-muted);">MIME Type:</span> <strong style="color: var(--text-main);">${escapeHtml(selectedRes.mime_type || 'text/plain')}</strong></div>
-                </div>
-                ${selectedRes.description ? `
-                  <div style="margin-top: 8px; font-size: 11.5px; color: var(--text-dim); border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px;">
-                    ${escapeHtml(selectedRes.description)}
-                  </div>
-                ` : ''}
-              </div>
-            ` : ''}
-
-            <div style="padding: 12px; background: rgba(0,0,0,0.2); border-radius: var(--radius-sm); border: 1px solid var(--border);">
-              <div style="font-size: 11px; font-weight: 700; color: var(--cyan-400); margin-bottom: 8px;">
-                Output Filters
-              </div>
-              <div class="form-group" style="margin-bottom: 8px;">
-                <label class="form-label" style="font-size: 10.5px;">JSONPath Expression</label>
-                <input type="text" class="form-input" id="pg-res-jsonpath-input" placeholder="$.items[*].data">
-              </div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                <div>
-                  <label class="form-label" style="font-size: 10.5px;">Max Lines</label>
-                  <input type="number" class="form-input" id="pg-res-lines-input" placeholder="e.g. 100">
-                </div>
-                <div>
-                  <label class="form-label" style="font-size: 10.5px;">Max Bytes</label>
-                  <input type="number" class="form-input" id="pg-res-bytes-input" placeholder="e.g. 32768">
-                </div>
-              </div>
-            </div>
+        ${selectedRes.description ? `
+          <div style="margin-top: 8px; font-size: 11.5px; color: var(--text-dim); border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px;">
+            ${escapeHtml(selectedRes.description)}
           </div>
+        ` : ''}
+      </div>
+    ` : ''}
 
-          ${renderCatalogOutput(result, 'RESOURCE CONTENT ENVELOPE', 'var(--cyan-400)', '// Click "Read Resource Content" to inspect live payload')}
+    <div style="padding: 12px; background: rgba(0,0,0,0.2); border-radius: var(--radius-sm); border: 1px solid var(--border);">
+      <div style="font-size: 11px; font-weight: 700; color: var(--cyan-400); margin-bottom: 8px;">
+        Output Filters
+      </div>
+      <div class="form-group" style="margin-bottom: 8px;">
+        <label class="form-label" style="font-size: 10.5px;">JSONPath Expression</label>
+        <input type="text" class="form-input" id="pg-res-jsonpath-input" placeholder="$.items[*].data">
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+        <div>
+          <label class="form-label" style="font-size: 10.5px;">Max Lines</label>
+          <input type="number" class="form-input" id="pg-res-lines-input" placeholder="e.g. 100">
+        </div>
+        <div>
+          <label class="form-label" style="font-size: 10.5px;">Max Bytes</label>
+          <input type="number" class="form-input" id="pg-res-bytes-input" placeholder="e.g. 32768">
         </div>
       </div>
     </div>
   `;
 }
 
-function renderPromptsPlayground(state: any): string {
-  const prompts = state.prompts || [];
-  const promptQuery = (state.playgroundFilters?.prompts || '').trim();
-  const q = promptQuery.toLowerCase();
-  const visiblePrompts = q
-    ? prompts.filter((p: any) => [p.id, p.name, p.description, p.server].some(v => v && v.toLowerCase().includes(q)))
-    : prompts;
-  const promptsHidden = state.promptsHiddenByPolicy || 0;
-  const selectedId = state.selectedPromptId || (prompts.length > 0 ? prompts[0].id : null);
-  const selectedPrompt = prompts.find((p: any) => p.id === selectedId);
-  const isRendering = state.promptExecution?.status === 'running';
-  const result = state.promptExecution?.result ?? null;
-
-  const promptListHtml = renderPromptList(visiblePrompts, selectedId, q ? `No prompts match "${promptQuery}"` : 'No prompt templates registered by connected MCP servers.');
-
-  // Dynamic argument form fields
+function renderPromptBody(selectedPrompt: any): string {
   let argumentFieldsHtml = '';
   if (selectedPrompt && selectedPrompt.arguments && selectedPrompt.arguments.length > 0) {
     argumentFieldsHtml = selectedPrompt.arguments.map((arg: any) => `
@@ -506,38 +441,86 @@ function renderPromptsPlayground(state: any): string {
       </div>
     `;
   }
+  return `
+    <div style="font-size: 12px; font-weight: 700; color: var(--text-main); margin-bottom: 12px; text-transform: uppercase;">
+      Template Arguments
+    </div>
+    ${argumentFieldsHtml}
+  `;
+}
+
+function renderCatalogPlayground(state: any, mode: 'resources' | 'prompts'): string {
+  const isRes = mode === 'resources';
+  const items: any[] = (isRes ? state.resources : state.prompts) || [];
+  const query = (isRes ? state.playgroundFilters?.resources : state.playgroundFilters?.prompts || '').trim();
+  const q = query.toLowerCase();
+  const visible = q
+    ? items.filter(item => [item.id, item.name, isRes ? item.uri : item.description, item.server].some(v => v && v.toLowerCase().includes(q)))
+    : items;
+  const hiddenCount = (isRes ? state.resourcesHiddenByPolicy : state.promptsHiddenByPolicy) || 0;
+  const selectedId = (isRes ? state.selectedResourceId : state.selectedPromptId) || (items.length > 0 ? items[0].id : null);
+  const selected = items.find(item => item.id === selectedId);
+  const exec = isRes ? state.resourceExecution : state.promptExecution;
+  const isRunning = exec?.status === 'running';
+  const result = exec?.result ?? null;
+  const noun = isRes ? 'resource' : 'prompt';
+  const emptyMsg = q
+    ? `No ${noun}s match "${query}"`
+    : isRes
+    ? 'No resources exposed by connected MCP servers.'
+    : 'No prompt templates registered by connected MCP servers.';
+  const listHtml = isRes
+    ? renderResourceList(visible, selectedId, emptyMsg)
+    : renderPromptList(visible, selectedId, emptyMsg);
+  const title = selected
+    ? (selected.name || selected.id)
+    : (isRes ? 'No Resource Selected' : 'No Prompt Selected');
+  const subtitle = selected
+    ? (isRes ? selected.uri : (selected.description || selected.title || 'Bind variables and render messages'))
+    : (isRes ? 'Select a resource from the list to read live content' : 'Select a prompt from the list to test');
+  const subtitleStyle = isRes
+    ? 'font-size: 11.5px; color: var(--cyan-400); font-family: var(--ff-mono);'
+    : 'font-size: 11.5px; color: var(--text-dim);';
+  const actionIcon = isRes
+    ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>'
+    : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>';
+  const actionLabel = isRunning
+    ? (isRes ? 'Reading…' : 'Rendering…')
+    : (isRes ? 'Read Resource Content' : 'Render Prompt Messages');
 
   return `
     <div style="display: grid; grid-template-columns: 340px 1fr; gap: 16px; height: calc(100vh - 165px);">
-      ${renderCatalogSidebar(prompts.length, promptsHidden, promptListHtml, 'pg-prompt-list', 'filterPrompts', 'prompt', promptQuery)}
+      ${renderCatalogSidebar(items.length, hiddenCount, listHtml, isRes ? 'pg-res-list' : 'pg-prompt-list', isRes ? 'filterResources' : 'filterPrompts', noun, query)}
 
-      <!-- Right Panel: Prompt Parameter Binder & Message Envelope Preview -->
       <div style="background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; overflow: hidden;">
         <div style="padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
           <div>
             <div style="font-size: 15px; font-weight: 700; color: var(--text-main); font-family: var(--ff-mono);">
-              ${escapeHtml(selectedPrompt ? (selectedPrompt.name || selectedPrompt.id) : 'No Prompt Selected')}
+              ${escapeHtml(title)}
             </div>
-            <div style="font-size: 11.5px; color: var(--text-dim);">
-              ${escapeHtml(selectedPrompt ? (selectedPrompt.description || selectedPrompt.title || 'Bind variables and render messages') : 'Select a prompt from the list to test')}
+            <div style="${subtitleStyle}">
+              ${escapeHtml(subtitle)}
             </div>
           </div>
-          <button class="btn btn-primary" onclick="window.app.executeGetPrompt()" ${selectedPrompt && !isRendering ? '' : 'disabled'}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-            ${isRendering ? 'Rendering…' : 'Render Prompt Messages'}
+          <button class="btn btn-primary" onclick="window.app.${isRes ? 'executeReadResource' : 'executeGetPrompt'}()" ${selected && !isRunning ? '' : 'disabled'}>
+            ${actionIcon}
+            ${actionLabel}
           </button>
         </div>
 
         <div style="flex: 1; display: grid; grid-template-columns: 1fr 1fr; overflow: hidden;">
-          <!-- Arguments Form Builder -->
           <div style="padding: 16px; border-right: 1px solid var(--border); overflow-y: auto;">
-            <div style="font-size: 12px; font-weight: 700; color: var(--text-main); margin-bottom: 12px; text-transform: uppercase;">
-              Template Arguments
-            </div>
-            ${argumentFieldsHtml}
+            ${isRes ? renderResourceBody(selected) : renderPromptBody(selected)}
           </div>
 
-          ${renderCatalogOutput(result, 'RENDERED PROMPT MESSAGES', '#c084fc', '// Click "Render Prompt Messages" to view resolved system/user messages')}
+          ${renderCatalogOutput(
+            result,
+            isRes ? 'RESOURCE CONTENT ENVELOPE' : 'RENDERED PROMPT MESSAGES',
+            isRes ? 'var(--cyan-400)' : '#c084fc',
+            isRes
+              ? '// Click "Read Resource Content" to inspect live payload'
+              : '// Click "Render Prompt Messages" to view resolved system/user messages',
+          )}
         </div>
       </div>
     </div>

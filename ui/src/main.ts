@@ -174,12 +174,8 @@ class WarmplaneApp {
         if (!state.undoLoading) void this.refreshUndo(Math.max(0, state.undoOffset + (action === 'next' ? 50 : -50)));
       } else if (action === 'refresh') {
         void this.refreshUndo();
-      } else if (action === 'cancel-task' && targetId) {
-        void this.cancelHeldTask(targetId);
-      } else if (action === 'rollback' && targetId) {
-        void this.rollbackWorkItem(targetId);
-      } else if (action === 'execute' && targetId) {
-        void this.executeUndo(targetId);
+      } else if ((action === 'cancel-task' || action === 'rollback' || action === 'execute') && targetId) {
+        void this.runUndoFeedAction(action, targetId);
       }
     });
   }
@@ -622,30 +618,39 @@ class WarmplaneApp {
     }
   }
 
-  async executeUndo(undoId: string) {
-    if (!confirm('Run the configured inverse for this action?')) return;
-    await this.withBusyAction(`undo:${undoId}`, async () => {
-      const response = await api.executeUndo(undoId);
-      if (!response.ok) alert(`Undo failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
-      await this.refreshUndo();
-    });
-  }
+  private async runUndoFeedAction(action: 'execute' | 'rollback' | 'cancel-task', targetId: string) {
+    const spec = action === 'execute'
+      ? {
+          prompt: 'Run the configured inverse for this action?',
+          busyKey: `undo:${targetId}`,
+          run: () => api.executeUndo(targetId),
+          failurePrefix: 'Undo failed',
+          fallbackError: 'Request failed',
+          refresh: () => this.refreshUndo(),
+        }
+      : action === 'rollback'
+      ? {
+          prompt: 'Run configured inverses for this work item in reverse order?',
+          busyKey: `rollback:${targetId}`,
+          run: () => api.rollbackWorkItem(targetId),
+          failurePrefix: 'Rollback incomplete',
+          fallbackError: 'One or more inverses failed',
+          refresh: () => this.refreshUndo(),
+        }
+      : {
+          prompt: 'Cancel this send before it is released?',
+          busyKey: `cancel-task:${targetId}`,
+          run: () => api.cancelTask(targetId, 'Cancelled from Action Feed', store.getState().activeProfile ?? undefined),
+          failurePrefix: 'Cancellation failed',
+          fallbackError: 'Request failed',
+          refresh: () => this.refreshTasks(),
+        };
 
-  async rollbackWorkItem(workItemId: string) {
-    if (!confirm('Run configured inverses for this work item in reverse order?')) return;
-    await this.withBusyAction(`rollback:${workItemId}`, async () => {
-      const response = await api.rollbackWorkItem(workItemId);
-      if (!response.ok) alert(`Rollback incomplete: ${response.error?.message || response.error?.code || 'One or more inverses failed'}`);
-      await this.refreshUndo();
-    });
-  }
-
-  async cancelHeldTask(taskId: string) {
-    if (!confirm('Cancel this send before it is released?')) return;
-    await this.withBusyAction(`cancel-task:${taskId}`, async () => {
-      const response = await api.cancelTask(taskId, 'Cancelled from Action Feed', store.getState().activeProfile ?? undefined);
-      if (!response.ok) alert(`Cancellation failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
-      await this.refreshTasks();
+    if (!confirm(spec.prompt)) return;
+    await this.withBusyAction(spec.busyKey, async () => {
+      const response = await spec.run();
+      if (!response.ok) alert(`${spec.failurePrefix}: ${response.error?.message || response.error?.code || spec.fallbackError}`);
+      await spec.refresh();
     });
   }
 

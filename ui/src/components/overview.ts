@@ -1,57 +1,37 @@
 import { escapeHtml } from '../escape';
 import { AppState, store } from '../state';
+import { clientTransportLabel, filterClientApps, renderClientProfileOptions } from './client-list';
 
 export function renderOverviewClientPills(state: AppState): string {
-  const clients = state.clients || [];
   const profiles = Object.keys(state.config.profiles || {});
   const activeProfile = state.activeProfile;
-  const currentCategory = state.clientFilterCategory || 'all';
-  const searchQuery = (state.clientSearchQuery || '').toLowerCase().trim();
-
-  const filteredClients = clients.filter(c => {
-    if (searchQuery) {
-      const matchName = c.name.toLowerCase().includes(searchQuery);
-      const matchId = c.id.toLowerCase().includes(searchQuery);
-      const matchCat = c.category.toLowerCase().includes(searchQuery);
-      if (!matchName && !matchId && !matchCat) return false;
-    }
-    if (currentCategory === 'connected') return c.is_attached;
-    if (currentCategory === 'ready') return c.config_exists || c.app_installed;
-    if (currentCategory === 'ides') return c.category.toLowerCase().includes('ide') || c.category.toLowerCase().includes('extension');
-    if (currentCategory === 'agents') return c.category.toLowerCase().includes('agent') || c.category.toLowerCase().includes('cli') || c.category.toLowerCase().includes('platform');
-    return true;
-  });
+  const filteredClients = filterClientApps(state, false);
 
   if (filteredClients.length === 0) {
     return `<div style="padding: 16px; text-align: center; color: var(--text-dim); font-size: 11.5px; grid-column: 1 / -1;">No AI clients match current filter.</div>`;
   }
 
   return filteredClients.map(c => {
-    const isAttached = c.is_attached;
-    const isDetected = c.config_exists;
-    const isInstalled = c.app_installed;
+    const dotColor = c.is_attached
+      ? 'var(--green-400)'
+      : c.config_exists
+      ? 'var(--amber-300)'
+      : c.app_installed
+      ? 'var(--cyan-400)'
+      : 'rgba(255, 255, 255, 0.2)';
+    const statusText = c.is_attached
+      ? `Connected · ${clientTransportLabel(c)} (${c.attached_profile || 'All Tools'})`
+      : c.config_exists
+      ? 'Ready to Attach'
+      : c.app_installed
+      ? 'Installed'
+      : 'Not Found';
 
-    let dotColor = 'rgba(255, 255, 255, 0.2)';
-    let statusText = 'Not Found';
-    if (isAttached) {
-      dotColor = 'var(--green-400)';
-      const transportText = c.attached_transport === 'http' ? 'HTTP' : 'stdio';
-      statusText = c.attached_profile ? `Connected · ${transportText} (${c.attached_profile})` : `Connected · ${transportText} (All Tools)`;
-    } else if (isDetected) {
-      dotColor = 'var(--amber-300)';
-      statusText = 'Ready to Attach';
-    } else if (isInstalled) {
-      dotColor = 'var(--cyan-400)';
-      statusText = 'Installed';
-    }
+    const profileOptions = renderClientProfileOptions(c, profiles, activeProfile);
 
-    const profileOptions = profiles.map(p => `
-      <option value="${escapeHtml(p)}" ${activeProfile === p || c.attached_profile === p ? 'selected' : ''}>${escapeHtml(p)}</option>
-    `).join('');
-
-    const actionBtn = isAttached
+    const actionBtn = c.is_attached
       ? `<button class="btn btn-ghost" style="padding: 2px 7px; font-size: 10px; color: var(--red-400);" onclick="event.stopPropagation(); window.app.detachClient('${escapeHtml(c.id)}')">Detach</button>`
-      : isDetected || isInstalled
+      : c.config_exists || c.app_installed
       ? `
         <div style="display: flex; align-items: center; gap: 4px;" onclick="event.stopPropagation();">
           ${profiles.length > 0 ? `
