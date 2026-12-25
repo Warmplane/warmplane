@@ -427,7 +427,7 @@ The `policy` block enforces global security boundaries, human approval gates, an
 
 Mark the dedicated source with `"testOnly": true` in `mcpServers`. Configure a separate origin and credential binding for an HTTP test source, or a distinct command or arguments and environment binding for stdio. Expose matching tool names and input schemas. Give the operator trust administration access and, with RBAC enabled, the undo execute permission. If the operator uses a profile, include both the live and test sources in it.
 
-In **Facade & Alias Studio**, select **Reversible**, a forward operation, an undo window, a snapshot read, a drift check, an inverse, and fixed test arguments. Use **Generate draft** to validate the mappings and review the resolved test target. **Export JSON** downloads the draft. The recorder accepts a single typed template reference per mapped value, such as `${args.path.assetId}` or `${snapshot}`. A dynamic mapping still needs the isolated test.
+In **Aliases**, select **Reversible**, a forward operation, an undo window, a snapshot read, a drift check, an inverse, and fixed test arguments. Use **Generate draft** to validate the mappings and review the resolved test target. **Export JSON** downloads the draft. The recorder accepts a single typed template reference per mapped value, such as `${args.path.assetId}` or `${snapshot}`. A dynamic mapping still needs the isolated test.
 
 Confirm and choose **Run isolated test**. Warmplane reads the fixture, makes one governed forward call, checks its post-state, and attempts cleanup through the undo engine. If a forward outcome is uncertain, check the fixture and resolve its state before starting a new test. The recorder reports the outcome without returning fixture values from reads or writes. Use **Activate tested contract** to apply the reviewed draft. Changing a selected capability, target, or draft requires a fresh review. The review token expires after 15 minutes and is single-use.
 
@@ -470,7 +470,7 @@ Confirm and choose **Run isolated test**. Warmplane reads the fixture, makes one
 
 #### Sanitize results before delivery
 
-In Control Deck, use **Trust access** to connect with an administrator credential. Open **Security Governance & Redaction**, switch to the global policy, and use **Result sanitization** to enable inspection and edit rules. The same global setting is available as `policy.resultSanitization` in `mcp_servers.json` and applies to REST, MCP, and embedded clients.
+In Control Deck, use **Trust access** to connect with an administrator credential. Open **Policy & Redaction**, switch to the global policy, and use **Result sanitization** to enable inspection and edit rules. The same global setting is available as `policy.resultSanitization` in `mcp_servers.json` and applies to REST, MCP, and embedded clients.
 
 ```json
 {
