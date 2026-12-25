@@ -92,7 +92,7 @@ export function renderPlayground(): string {
   return `
     ${modeSwitcherHtml}
     ${renderToolsPlayground(state)}
-    ${state.isBatchModalOpen ? renderBatchModal(state) : ''}
+    ${state.activeModal.kind === 'batch-pipeline' ? renderBatchModal(state) : ''}
   `;
 }
 

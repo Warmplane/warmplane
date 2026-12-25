@@ -1,6 +1,6 @@
 import { bindReversibilityRecorder } from './components/reversibility-recorder';
 import { escapeHtml } from './escape';
-import { store, BatchStepState, AppState, TabId } from './state';
+import { store, ActiveModal, BatchStepState, AppState, TabId } from './state';
 import { AuthState, RequestGate, asyncError, asyncLoading, asyncReady, isAsyncReady } from './machine';
 import { api, apiError } from './api';
 import type { McpServerConfig, PolicyConfig, ReversibilityClass, ReversibilityConfig } from './api';
@@ -18,7 +18,19 @@ import type { AliasFormState, AliasKind, AliasTestStatus } from './components/al
 import { bindCapabilityAutocomplete, closeCapabilitySuggestions } from './components/capability-autocomplete';
 import { renderProfiles } from './components/profiles';
 import { renderSecrets } from './components/secrets';
-import { SERVER_TEMPLATES, ServerTemplate, findTemplateForServer } from './templates';
+import { SERVER_TEMPLATES, findTemplateForServer } from './templates';
+
+const STATIC_MODAL_IDS: Partial<Record<ActiveModal['kind'], string>> = {
+  'trust-access': 'modal-trust-access',
+  'server-editor': 'modal-add-server',
+  'templates': 'modal-templates',
+  'configure-template': 'modal-configure-template',
+  'profile-editor': 'modal-add-profile',
+  'client-attach': 'modal-client-attach',
+  'server-diagnostics': 'modal-server-diagnostics',
+  'import-ecosystem': 'modal-import',
+  'task-inspector': 'modal-task-inspector',
+};
 
 function formatServerSupervision(connection: ReturnType<typeof serverConnection>, server: McpServerConfig | undefined) {
   if (!connection.editable) return connection.address;
@@ -26,14 +38,11 @@ function formatServerSupervision(connection: ReturnType<typeof serverConnection>
 }
 
 class WarmplaneApp {
-  private activeTemplateCategory: string = 'all';
-  private activeTemplateFilter: string = '';
-  private selectedTemplate: ServerTemplate | null = null;
-  private pendingClientId: string | null = null;
   private taskGate = new RequestGate();
   private approvalGate = new RequestGate();
   private configGate = new RequestGate();
   private undoGate = new RequestGate();
+  private modalGate = new RequestGate();
   private savingTrustPolicy = false;
   private backgroundRefreshDepth = 0;
   private pendingBackgroundRender = false;
@@ -48,6 +57,11 @@ class WarmplaneApp {
     this.bindUndoFeedActions();
     this.bindApprovalActions();
     this.bindBackgroundRenderFlush();
+    window.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && store.getState().activeModal.kind !== 'none') {
+        this.closeModals();
+      }
+    });
     this.render();
 
     store.subscribe(() => {
@@ -365,12 +379,13 @@ class WarmplaneApp {
 
   selectAuditEvent(id: string | null) {
     if (!id) {
-      store.setState({ auditSelectedEvent: null });
+      this.closeModals();
       return;
     }
     const state = store.getState();
     const found = state.auditEvents.find(e => e.id === id) || null;
-    store.setState({ auditSelectedEvent: found });
+    if (found) this.openModal({ kind: 'audit-event', event: found });
+    else this.closeModals();
   }
 
   async verifyAuditChain() {
@@ -406,26 +421,27 @@ class WarmplaneApp {
   }
 
   openTrustAccess() {
-    this.closeModals();
-    const modal = document.getElementById('modal-trust-access');
     const input = document.querySelector<HTMLInputElement>('#trust-access-token');
     const disconnect = document.querySelector<HTMLButtonElement>('#trust-disconnect');
     const status = document.getElementById('trust-access-status');
     if (disconnect) disconnect.hidden = !api.hasTrustToken();
     if (status) status.textContent = api.hasTrustToken() ? 'Connected for this tab.' : 'Use a trust administrator credential to load and edit protected configuration.';
     if (input) input.value = '';
-    modal?.classList.add('active');
+    this.openModal({ kind: 'trust-access', submitting: false });
     input?.focus();
   }
 
   async connectTrustAdministrator(event: SubmitEvent) {
     event.preventDefault();
+    const modal = store.getState().activeModal;
+    if (modal.kind === 'trust-access' && modal.submitting) return;
     const form = event.currentTarget as HTMLFormElement;
     const input = form.querySelector<HTMLInputElement>('#trust-access-token')!;
     const status = form.querySelector<HTMLElement>('#trust-access-status')!;
     const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     const token = input.value.trim();
     if (!token || submit.disabled) return;
+    store.setState({ activeModal: { kind: 'trust-access', submitting: true } });
     submit.disabled = true;
     input.readOnly = true;
     status.textContent = 'Checking administrator access…';
@@ -442,6 +458,9 @@ class WarmplaneApp {
     } finally {
       submit.disabled = false;
       input.readOnly = false;
+      if (store.getState().activeModal.kind === 'trust-access') {
+        store.setState({ activeModal: { kind: 'trust-access', submitting: false } });
+      }
     }
   }
 
@@ -577,6 +596,7 @@ class WarmplaneApp {
     if (trustBtn) {
       trustBtn.textContent = state.auth.trustAdmin ? 'Trust access · Connected' : 'Trust access';
     }
+    this.syncModalBackdrop(state.activeModal);
 
     // Update nav item active states and badges
     const inputReqTasks = (state.tasks || []).filter(t => t.status === 'input_required').length;
@@ -878,7 +898,6 @@ class WarmplaneApp {
   }
 
   async openTaskInspectorModal(taskId: string) {
-    this.closeModals();
     const modal = document.getElementById('modal-task-inspector');
     if (!modal) return;
 
@@ -894,16 +913,22 @@ class WarmplaneApp {
         </div>
       `;
     }
-    modal.classList.add('active');
+    if (footerEl) footerEl.innerHTML = '';
+
+    const token = this.modalGate.next();
+    store.setState({ activeModal: { kind: 'task-inspector', taskId, state: asyncLoading() } });
 
     try {
       const res = await api.getTask(taskId, store.getState().activeProfile ?? undefined);
+      if (!this.modalGate.isCurrent(token)) return;
       if (!res.ok || !res.task) {
+        const errorMessage = res.error?.message || 'Task not found in runtime registry';
+        store.setState({ activeModal: { kind: 'task-inspector', taskId, state: asyncError(errorMessage) } });
         if (bodyEl) {
           bodyEl.innerHTML = `
             <div style="background: rgba(248, 113, 113, 0.12); border: 1px solid rgba(248, 113, 113, 0.3); border-radius: var(--radius-sm); padding: 16px; color: var(--red-400);">
               <div style="font-weight: 700; margin-bottom: 6px;">Failed to load task snapshot</div>
-              <div style="font-family: var(--ff-mono); font-size: 11.5px;">${escapeHtml(res.error?.message || 'Task not found in runtime registry')}</div>
+              <div style="font-family: var(--ff-mono); font-size: 11.5px;">${escapeHtml(errorMessage)}</div>
             </div>
           `;
         }
@@ -911,6 +936,7 @@ class WarmplaneApp {
       }
 
       const t = res.task;
+      store.setState({ activeModal: { kind: 'task-inspector', taskId, state: asyncReady(t) } });
       const progressPercent = t.progress !== undefined ? Math.round(t.progress * 100) : (t.status === 'completed' ? 100 : t.status === 'working' ? 50 : 0);
       const now = Math.floor(Date.now() / 1000);
       const ttlLeft = t.expiresAtEpochSecs ? Math.max(0, t.expiresAtEpochSecs - now) : (t.ttlSeconds || 300);
@@ -1028,6 +1054,8 @@ class WarmplaneApp {
         `;
       }
     } catch (e: any) {
+      if (!this.modalGate.isCurrent(token)) return;
+      store.setState({ activeModal: { kind: 'task-inspector', taskId, state: asyncError(e.message) } });
       if (bodyEl) {
         bodyEl.innerHTML = `
           <div style="color: var(--red-400); font-family: var(--ff-mono); font-size: 11.5px;">
@@ -1412,13 +1440,14 @@ class WarmplaneApp {
         { id: 'step_1', capability_id: defaultCap, argsJson: '{}', continue_on_error: false },
         { id: 'step_2', capability_id: '', argsJson: '{}', continue_on_error: true }
       ];
-      store.setState({ batchSteps: steps });
+      store.setState({ batchSteps: steps, activeModal: { kind: 'batch-pipeline' } });
+      return;
     }
-    store.setState({ isBatchModalOpen: true });
+    this.openModal({ kind: 'batch-pipeline' });
   }
 
   closeBatchModal() {
-    store.setState({ isBatchModalOpen: false });
+    this.closeModals();
   }
 
   addBatchStep() {
@@ -1519,7 +1548,7 @@ class WarmplaneApp {
       });
     }
 
-    store.setState({ isBatchModalOpen: false });
+    this.closeModals();
 
     const prof = state.activeProfile || undefined;
     try {
@@ -1822,7 +1851,6 @@ class WarmplaneApp {
   }
 
   openServerDiagnosticsModal(name: string) {
-    this.closeModals();
     const state = store.getState();
     const serverCfg = state.config.mcpServers?.[name];
     const statusInfo = state.serverStatuses?.[name];
@@ -1944,16 +1972,14 @@ class WarmplaneApp {
       `;
     }
 
-    modal.classList.add('active');
+    this.openModal({ kind: 'server-diagnostics', serverName: name });
   }
 
   openAddServerModal() {
-    this.closeModals();
     this.populateServerModal();
   }
 
   openEditServerModal(serverName: string) {
-    this.closeModals();
     const state = store.getState();
     const serverCfg = state.config.mcpServers?.[serverName];
     if (!serverCfg) {
@@ -1990,7 +2016,7 @@ class WarmplaneApp {
     const urlGroup = document.getElementById('modal-group-url');
     if (cmdGroup) cmdGroup.style.display = stdio ? 'block' : 'none';
     if (urlGroup) urlGroup.style.display = stdio ? 'none' : 'block';
-    document.getElementById('modal-add-server')?.classList.add('active');
+    this.openModal(editing ? { kind: 'server-editor', mode: 'edit', serverName } : { kind: 'server-editor', mode: 'create' });
   }
 
   async submitAddServer() {
@@ -2007,7 +2033,7 @@ class WarmplaneApp {
       alert('Load the current configuration through Trust access before saving a server.');
       return;
     }
-    const editing = nameInput.disabled;
+    const editing = state.activeModal.kind === 'server-editor' && state.activeModal.mode === 'edit';
     if (!editing && state.config.mcpServers?.[name]) {
       if (confirm(`Server '${name}' already exists. Open its settings?`)) this.openEditServerModal(name);
       return;
@@ -2053,14 +2079,14 @@ class WarmplaneApp {
   // Template Catalog Actions
   // ==========================================
   openTemplateCatalog() {
-    this.closeModals();
-    const modal = document.getElementById('modal-templates');
-    if (modal) modal.classList.add('active');
+    const searchInput = document.getElementById('tmpl-search-input') as HTMLInputElement | null;
+    if (searchInput) searchInput.value = '';
+    this.openModal({ kind: 'templates', category: 'all', filter: '' });
+    this.syncTemplateCategoryButtons('all');
     this.renderTemplateGrid();
   }
 
-  setTemplateCategory(cat: string) {
-    this.activeTemplateCategory = cat;
+  private syncTemplateCategoryButtons(cat: string) {
     document.querySelectorAll('.tmpl-cat-btn').forEach(btn => {
       if (btn.getAttribute('data-category') === cat) {
         btn.classList.add('active');
@@ -2072,11 +2098,20 @@ class WarmplaneApp {
         (btn as HTMLElement).style.color = 'var(--text-main)';
       }
     });
+  }
+
+  setTemplateCategory(cat: string) {
+    const modal = store.getState().activeModal;
+    const filter = modal.kind === 'templates' ? modal.filter : '';
+    store.setState({ activeModal: { kind: 'templates', category: cat, filter } });
+    this.syncTemplateCategoryButtons(cat);
     this.renderTemplateGrid();
   }
 
   filterTemplates(query: string) {
-    this.activeTemplateFilter = query.toLowerCase().trim();
+    const modal = store.getState().activeModal;
+    const category = modal.kind === 'templates' ? modal.category : 'all';
+    store.setState({ activeModal: { kind: 'templates', category, filter: query.toLowerCase().trim() } });
     this.renderTemplateGrid();
   }
 
@@ -2084,14 +2119,18 @@ class WarmplaneApp {
     const gridEl = document.getElementById('tmpl-grid');
     if (!gridEl) return;
 
+    const modal = store.getState().activeModal;
+    const activeCategory = modal.kind === 'templates' ? modal.category : 'all';
+    const activeFilter = modal.kind === 'templates' ? modal.filter : '';
+
     const filtered = SERVER_TEMPLATES.filter(t => {
-      const matchesCat = this.activeTemplateCategory === 'all' || t.category === this.activeTemplateCategory;
-      const matchesFilter = !this.activeTemplateFilter ||
-        t.name.toLowerCase().includes(this.activeTemplateFilter) ||
-        t.id.toLowerCase().includes(this.activeTemplateFilter) ||
-        t.description.toLowerCase().includes(this.activeTemplateFilter) ||
-        t.command.toLowerCase().includes(this.activeTemplateFilter) ||
-        t.envFields.some(e => e.key.toLowerCase().includes(this.activeTemplateFilter));
+      const matchesCat = activeCategory === 'all' || t.category === activeCategory;
+      const matchesFilter = !activeFilter ||
+        t.name.toLowerCase().includes(activeFilter) ||
+        t.id.toLowerCase().includes(activeFilter) ||
+        t.description.toLowerCase().includes(activeFilter) ||
+        t.command.toLowerCase().includes(activeFilter) ||
+        t.envFields.some(e => e.key.toLowerCase().includes(activeFilter));
       return matchesCat && matchesFilter;
     });
 
@@ -2148,11 +2187,6 @@ class WarmplaneApp {
   selectTemplate(templateId: string) {
     const tmpl = SERVER_TEMPLATES.find(t => t.id === templateId);
     if (!tmpl) return;
-    this.selectedTemplate = tmpl;
-
-    this.closeModals();
-    const modal = document.getElementById('modal-configure-template');
-    if (modal) modal.classList.add('active');
 
     const titleEl = document.getElementById('cfg-tmpl-title');
     const descEl = document.getElementById('cfg-tmpl-desc');
@@ -2229,11 +2263,14 @@ class WarmplaneApp {
         </details>
       `;
     }
+    this.openModal({ kind: 'configure-template', templateId });
   }
 
   async submitTemplateServer() {
-    if (!this.selectedTemplate) return;
-    const tmpl = this.selectedTemplate;
+    const modal = store.getState().activeModal;
+    if (modal.kind !== 'configure-template') return;
+    const tmpl = SERVER_TEMPLATES.find(t => t.id === modal.templateId);
+    if (!tmpl) return;
     const serverId = (document.getElementById('cfg-srv-id') as HTMLInputElement)?.value.trim();
     const argsStr = (document.getElementById('cfg-srv-args') as HTMLInputElement)?.value.trim();
 
@@ -2304,23 +2341,25 @@ class WarmplaneApp {
 
   // Ecosystem Actions
   async openImportModal() {
-    this.closeModals();
-    const modal = document.getElementById('modal-import');
-    if (modal) modal.classList.add('active');
     const container = document.getElementById('modal-eco-list');
     if (!container) return;
 
     container.innerHTML = '<div style="color: var(--text-dim); padding: 12px; text-align: center;">Scanning IDE configs...</div>';
+    const token = this.modalGate.next();
+    store.setState({ activeModal: { kind: 'import-ecosystem', state: asyncLoading(), importing: false } });
 
     try {
       const res = await api.getEcosystemSources();
-      if (res.sources && res.sources.length > 0) {
-        container.innerHTML = res.sources.map(s => `
+      if (!this.modalGate.isCurrent(token)) return;
+      const sources = res.sources || [];
+      store.setState({ activeModal: { kind: 'import-ecosystem', state: asyncReady(sources), importing: false } });
+      if (sources.length > 0) {
+        container.innerHTML = sources.map(s => `
           <label style="display: flex; align-items: center; gap: 10px; background: var(--surface); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border); cursor: pointer;">
-            <input type="checkbox" class="eco-checkbox" value="${s.path}" checked>
+            <input type="checkbox" class="eco-checkbox" value="${escapeHtml(s.path)}" checked>
             <div>
-              <div style="font-weight: 600; color: var(--text-main);">${s.name}</div>
-              <div style="font-size: 11px; color: var(--text-dim);">${s.server_count} servers (${s.servers.join(', ')})</div>
+              <div style="font-weight: 600; color: var(--text-main);">${escapeHtml(s.name)}</div>
+              <div style="font-size: 11px; color: var(--text-dim);">${s.server_count} servers (${escapeHtml(s.servers.join(', '))})</div>
             </div>
           </label>
         `).join('');
@@ -2328,23 +2367,34 @@ class WarmplaneApp {
         container.innerHTML = '<div style="color: var(--text-dim); padding: 12px; text-align: center;">No external MCP configuration files found on this system.</div>';
       }
     } catch {
+      if (!this.modalGate.isCurrent(token)) return;
+      store.setState({ activeModal: { kind: 'import-ecosystem', state: asyncError('Failed to scan ecosystem sources.'), importing: false } });
       container.innerHTML = '<div style="color: var(--red-400); padding: 12px; text-align: center;">Failed to scan ecosystem sources.</div>';
     }
   }
 
   async submitImport() {
+    const modal = store.getState().activeModal;
+    if (modal.kind !== 'import-ecosystem' || modal.importing) return;
     const checkboxes = document.querySelectorAll('.eco-checkbox:checked') as NodeListOf<HTMLInputElement>;
     if (checkboxes.length === 0) {
       alert('No sources selected');
       return;
     }
 
-    for (const cb of Array.from(checkboxes)) {
-      await api.importConfig(cb.value, false);
+    store.setState({ activeModal: { ...modal, importing: true } });
+    try {
+      for (const cb of Array.from(checkboxes)) {
+        await api.importConfig(cb.value, false);
+      }
+      this.closeModals();
+      await this.refreshData();
+    } finally {
+      const current = store.getState().activeModal;
+      if (current.kind === 'import-ecosystem' && current.importing) {
+        store.setState({ activeModal: { ...current, importing: false } });
+      }
     }
-
-    this.closeModals();
-    await this.refreshData();
   }
 
   // Client Actions
@@ -2374,8 +2424,6 @@ class WarmplaneApp {
   }
 
   openClientAttachModal(clientId: string, profile?: string) {
-    this.closeModals();
-    this.pendingClientId = clientId;
     const cfg = store.getState().config;
     const httpCfg = cfg.mcpHttpServer;
     const defaultHttpUrl = httpCfg
@@ -2395,12 +2443,16 @@ class WarmplaneApp {
       profileSelect.value = profile || '';
       if (profileWrap) profileWrap.style.display = profiles.length > 0 ? 'block' : 'none';
     }
+    this.openModal({ kind: 'client-attach', clientId, transport: 'stdio', profile });
     this.updateClientTransportForm();
-    document.getElementById('modal-client-attach')?.classList.add('active');
   }
 
   updateClientTransportForm() {
-    const transport = (document.getElementById('modal-client-transport') as HTMLSelectElement | null)?.value || 'stdio';
+    const transport = ((document.getElementById('modal-client-transport') as HTMLSelectElement | null)?.value || 'stdio') as 'stdio' | 'http';
+    const modal = store.getState().activeModal;
+    if (modal.kind === 'client-attach' && modal.transport !== transport) {
+      store.setState({ activeModal: { ...modal, transport } });
+    }
     const http = transport === 'http';
     const group = document.getElementById('modal-client-http-group');
     const status = document.getElementById('modal-client-http-status');
@@ -2413,8 +2465,9 @@ class WarmplaneApp {
   }
 
   async submitClientAttach() {
-    const clientId = this.pendingClientId;
-    if (!clientId) return;
+    const modal = store.getState().activeModal;
+    if (modal.kind !== 'client-attach') return;
+    const clientId = modal.clientId;
     const transport = ((document.getElementById('modal-client-transport') as HTMLSelectElement | null)?.value || 'stdio') as 'stdio' | 'http';
     const profile = (document.getElementById('modal-client-profile') as HTMLSelectElement | null)?.value || undefined;
     const httpUrl = (document.getElementById('modal-client-url') as HTMLInputElement | null)?.value.trim() || undefined;
@@ -2430,7 +2483,6 @@ class WarmplaneApp {
     if (!res.ok) {
       alert(`Failed to attach client: ${res.error || res.message || 'Unknown error'}`);
     } else {
-      this.pendingClientId = null;
       this.closeModals();
       await this.refreshData();
     }
@@ -3007,9 +3059,7 @@ class WarmplaneApp {
     if (redactInput) redactInput.value = '';
 
     this.renderProfileServerCheckboxes([]);
-
-    const modal = document.getElementById('modal-add-profile');
-    if (modal) modal.classList.add('active');
+    this.openModal({ kind: 'profile-editor', mode: 'create' });
   }
 
   openEditProfileModal(profileName: string) {
@@ -3041,9 +3091,7 @@ class WarmplaneApp {
     if (redactInput) redactInput.value = (pol?.redact_keys || pol?.redactKeys || []).join(', ');
 
     this.renderProfileServerCheckboxes(prof.servers || []);
-
-    const modal = document.getElementById('modal-add-profile');
-    if (modal) modal.classList.add('active');
+    this.openModal({ kind: 'profile-editor', mode: 'edit', profileName });
   }
 
   renderProfileServerCheckboxes(selectedServers: string[]) {
@@ -3175,8 +3223,25 @@ class WarmplaneApp {
     }
   }
 
+  private openModal(modal: ActiveModal) {
+    this.modalGate.invalidate();
+    store.setState({ activeModal: modal });
+  }
+
+  private syncModalBackdrop(modal: ActiveModal) {
+    const activeId = STATIC_MODAL_IDS[modal.kind];
+    document.querySelectorAll('.modal-backdrop').forEach(el => {
+      el.classList.toggle('active', el.id === activeId);
+    });
+  }
+
   closeModals() {
-    document.querySelectorAll('.modal-backdrop').forEach(el => el.classList.remove('active'));
+    this.modalGate.invalidate();
+    if (store.getState().activeModal.kind !== 'none') {
+      store.setState({ activeModal: { kind: 'none' } });
+    } else {
+      this.syncModalBackdrop({ kind: 'none' });
+    }
   }
 }
 

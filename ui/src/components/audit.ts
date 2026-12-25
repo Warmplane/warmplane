@@ -39,7 +39,7 @@ export function renderAudit(): string {
   const verification = state.auditVerification;
   const filters = state.auditFilters;
   const totalMatched = state.auditTotal ?? events.length;
-  const selectedEvent = state.auditSelectedEvent;
+  const selectedEvent = state.activeModal.kind === 'audit-event' ? state.activeModal.event : null;
 
   // Derive known servers for server filter dropdown
   const knownServers = Object.keys(state.config?.mcpServers || {});

@@ -14,8 +14,25 @@ import {
   ClientAppStatus,
   SecretItem,
   UndoEntrySummary,
+  EcosystemSource,
 } from './api';
 import { AsyncState, AuthState, SseStatus, asyncLoading } from './machine';
+
+export type ActiveModal =
+  | { kind: 'none' }
+  | { kind: 'trust-access'; submitting: boolean }
+  | { kind: 'server-editor'; mode: 'create' }
+  | { kind: 'server-editor'; mode: 'edit'; serverName: string }
+  | { kind: 'templates'; category: string; filter: string }
+  | { kind: 'configure-template'; templateId: string }
+  | { kind: 'profile-editor'; mode: 'create' }
+  | { kind: 'profile-editor'; mode: 'edit'; profileName: string }
+  | { kind: 'client-attach'; clientId: string; transport: 'stdio' | 'http'; profile?: string }
+  | { kind: 'server-diagnostics'; serverName: string }
+  | { kind: 'import-ecosystem'; state: AsyncState<EcosystemSource[]>; importing: boolean }
+  | { kind: 'task-inspector'; taskId: string; state: AsyncState<TaskItem> }
+  | { kind: 'batch-pipeline' }
+  | { kind: 'audit-event'; event: AuditEventItem };
 
 export type TabId =
   | 'overview'
@@ -78,7 +95,6 @@ export interface AppState {
   auditEvents: AuditEventItem[];
   auditTotal: number;
   auditFilters: AuditFiltersState;
-  auditSelectedEvent: AuditEventItem | null;
   auditStats: AuditStats | null;
   auditVerification: VerificationReport | null;
   selectedCapabilityId: string | null;
@@ -89,7 +105,7 @@ export interface AppState {
   isExecuting: boolean;
   playgroundAsyncTask: boolean;
   activeRequestId: string | null;
-  isBatchModalOpen: boolean;
+  activeModal: ActiveModal;
   batchSteps: BatchStepState[];
   activeTab: TabId;
   activeProfile: string | null;
@@ -148,7 +164,6 @@ class Store {
       limit: 25,
       offset: 0,
     },
-    auditSelectedEvent: null,
     auditStats: null,
     auditVerification: null,
     selectedCapabilityId: null,
@@ -159,7 +174,7 @@ class Store {
     isExecuting: false,
     playgroundAsyncTask: false,
     activeRequestId: null,
-    isBatchModalOpen: false,
+    activeModal: { kind: 'none' },
     batchSteps: [
       { id: 'step_1', capability_id: '', argsJson: '{}', continue_on_error: false },
       { id: 'step_2', capability_id: '', argsJson: '{}', continue_on_error: true }
