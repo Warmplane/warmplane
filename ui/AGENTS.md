@@ -1,6 +1,6 @@
 # UI Architecture & Agent Guidelines (`ui/AGENTS.md`)
 
-> **Purpose:** This file defines the frontend stack, design system, build workflow, and rules for AI agents modifying the Warmplane Control Deck web UI.
+> **Purpose:** This file defines the frontend stack, design system, build workflow, and rules for AI agents modifying the Warmplane web UI.
 
 ---
 
@@ -42,17 +42,37 @@ Always use the established design tokens and CSS utility classes:
 
 ---
 
+## ⚙️ State Machines & State Hygiene
+
+Avoid introducing **implicit state machines** (scattered booleans, parallel nullable fields, or mode inferred from DOM attributes/text):
+
+- **Model phases explicitly:** Represent multi-step workflows, forms, and async lifecycles with TypeScript discriminated unions so impossible states are unrepresentable at compile time.
+- **Use shared primitives (`ui/src/machine.ts`):**
+  - Use `AsyncState<T>` for loading/ready/error lifecycles instead of separate `*Loading` + `*Error` + `*Ready` flags.
+  - Use `RequestGate` to discard stale out-of-order async responses instead of ad-hoc integer counters.
+- **Single modal source of truth:** Route all modals through the `ActiveModal` union in `ui/src/state.ts` and `openModal()` / `closeModals()`. Do not toggle `.modal-backdrop.active` directly or add standalone modal booleans.
+- **Never encode mode in the DOM:** Do not infer `create` vs `edit` or prior selection state from `input.disabled`, `dataset.*`, hidden inputs, or button/header `textContent`.
+- **Protect focus & batch updates:** Combine related `store.setState(...)` calls into a single patch (or `store.batch()`). Do not trigger full `#app-main` `innerHTML` re-renders on every keystroke or periodic timer tick.
+
+---
+
 ## 🛠️ Build & Recompilation Workflow
 
 Whenever changes are made to files in `ui/`:
 
-Use Bun 1.4.4, matching `packageManager` and the CI/release workflows, so committed bundles reproduce the same minifier output.
+Use the **exact** Bun version pinned in `ui/package.json` (`packageManager`, currently `1.5.0`) and `.github/workflows/ci.yml` (`bun-version`). Do not use a different Bun version when committing `ui/dist/index.html` — minifier output changes across Bun versions and CI enforces byte-for-byte reproducibility via `git diff --exit-code ui/dist/index.html`. If upgrading Bun locally, update `packageManager`, `.github/workflows/ci.yml`, `.github/workflows/release-artifacts.yml`, and this file together, then rebuild and commit `ui/dist/`.
 
-1. **Rebuild UI Bundle:**
+1. **Typecheck & Rebuild UI Bundle:**
    ```bash
-   cd ui && bun run build && bun run ./build.ts
+   cd ui && bun install --frozen-lockfile && bun run typecheck && bun run build && cd ..
    ```
-2. **Recompile Rust Daemon:**
+   (Note: `bun run build` already runs `bun build` and `bun run ./build.ts`.)
+2. **Verify Bundle Sync (matches CI):**
+   ```bash
+   git status --short ui/dist/index.html
+   ```
+   Commit the updated `ui/dist/index.html` (and `ui/dist/bundle.js`) so `git diff --exit-code ui/dist/index.html` exits 0 after a clean `bun run build`.
+3. **Recompile Rust Daemon:**
    The Rust binary embeds `ui/dist/index.html` at compile time. Rebuild to test:
    ```bash
    cargo build

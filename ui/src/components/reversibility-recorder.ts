@@ -1,5 +1,6 @@
 import { api } from '../api';
 import type { ReversibilityConfig, ReversibilityDraft, ReversibilityDraftRequest, ReversibilityReply } from '../api';
+import { RequestGate } from '../machine';
 import { store } from '../state';
 
 export function renderReversibilityRecorder(): string {
@@ -55,15 +56,41 @@ export function bindReversibilityRecorder(
   if (container) new Recorder(container, () => getCandidate(form, read), onSaved).attach(form);
 }
 
+interface DraftSnapshot {
+  fingerprint: string;
+  draft: ReversibilityDraft;
+  confirmationToken: string;
+  testForward: string;
+  targetSummary: string;
+}
+
+type RecorderState =
+  | { phase: 'idle'; status: string }
+  | { phase: 'generating'; fingerprint: string; status: string }
+  | ({ phase: 'draft_ready'; confirmed: boolean; status: string } & DraftSnapshot)
+  | ({ phase: 'recording'; status: string } & DraftSnapshot)
+  | ({ phase: 'test_passed'; reviewToken: string; confirmed: boolean; status: string } & DraftSnapshot)
+  | ({ phase: 'activating'; reviewToken: string; status: string } & DraftSnapshot);
+
 type Action = 'generate' | 'record' | 'activate';
 
+function isWorking(state: RecorderState): boolean {
+  return state.phase === 'generating' || state.phase === 'recording' || state.phase === 'activating';
+}
+
+function hasDraft(state: RecorderState): state is Extract<RecorderState, DraftSnapshot> {
+  return state.phase !== 'idle' && state.phase !== 'generating';
+}
+
+function formatTargetSummary(candidate: Candidate, testForward: string): string {
+  const test = candidate.request.testTarget;
+  const fields = Object.keys(test.args).map(key => `${key}: [REDACTED]`).join(', ');
+  return `Target: ${test.server} · Forward: ${testForward} · Arguments: ${fields || 'none'}`;
+}
+
 class Recorder {
-  private draft?: ReversibilityDraft;
-  private proof?: string;
-  private fingerprint = '';
-  private confirmationToken = '';
-  private testForward = '';
-  private working = false;
+  private state: RecorderState = { phase: 'idle', status: '' };
+  private gate = new RequestGate();
 
   constructor(
     private container: HTMLElement,
@@ -76,21 +103,41 @@ class Recorder {
       this.control(action).addEventListener('click', () => void this.run(action));
     }
     this.control('export').addEventListener('click', () => this.exportCurrent());
-    this.confirmation.addEventListener('change', () => this.render());
+    this.confirmation.addEventListener('change', () => {
+      if (this.state.phase === 'draft_ready' || this.state.phase === 'test_passed') {
+        this.transition({ ...this.state, confirmed: this.confirmation.checked });
+      }
+    });
     form.addEventListener('input', event => {
       if (event.target === this.confirmation) return;
-      if (this.draft) this.setStatus('Inputs changed. Generate a fresh draft.');
-      this.reset();
+      if (this.state.phase !== 'idle') {
+        this.gate.invalidate();
+        this.transition({ phase: 'idle', status: 'Inputs changed. Generate a fresh draft.' });
+      }
+    });
+    form.addEventListener('alias-form-reset', () => {
+      this.gate.invalidate();
+      this.transition({ phase: 'idle', status: '' });
     });
     this.render();
   }
 
+  private transition(next: RecorderState) {
+    this.state = next;
+    this.render();
+  }
+
   private exportCurrent() {
+    if (!hasDraft(this.state)) return;
     try {
-      this.requireCurrent(this.candidate());
-      if (this.draft) downloadDraft(this.draft.contract);
+      const candidate = this.candidate();
+      if (JSON.stringify(candidate) !== this.state.fingerprint) {
+        this.transition({ phase: 'idle', status: 'Inputs changed. Generate a fresh draft.' });
+        return;
+      }
+      downloadDraft(this.state.draft.contract);
     } catch {
-      this.setStatus('Inputs changed. Generate a fresh draft.');
+      this.transition({ phase: 'idle', status: 'Inputs changed. Generate a fresh draft.' });
     }
   }
 
@@ -103,91 +150,146 @@ class Recorder {
   }
 
   private render() {
-    this.control<HTMLButtonElement>('generate').disabled = this.working;
-    this.control<HTMLButtonElement>('export').disabled = this.working || !this.draft;
-    this.control<HTMLButtonElement>('record').disabled = this.working || !this.draft || !this.confirmation.checked;
-    this.control<HTMLButtonElement>('activate').disabled = this.working || !this.proof;
-    this.control('preview').hidden = !this.draft;
-  }
+    const working = isWorking(this.state);
+    const draftPresent = hasDraft(this.state);
+    const confirmed = this.state.phase === 'draft_ready' || this.state.phase === 'test_passed'
+      ? this.state.confirmed
+      : false;
 
-  private reset() {
-    this.draft = undefined;
-    this.proof = undefined;
-    this.fingerprint = '';
-    this.confirmationToken = '';
-    this.testForward = '';
-    this.confirmation.checked = false;
-    this.render();
-  }
-
-  private setStatus(message: string) {
-    this.control('status').textContent = message;
+    this.control<HTMLButtonElement>('generate').disabled = working;
+    this.control<HTMLButtonElement>('export').disabled = working || !draftPresent;
+    this.control<HTMLButtonElement>('record').disabled = working || !draftPresent || !confirmed;
+    this.control<HTMLButtonElement>('activate').disabled = working || this.state.phase !== 'test_passed';
+    this.control('preview').hidden = !draftPresent;
+    this.confirmation.checked = confirmed;
+    this.confirmation.disabled = working;
+    this.control('target').textContent = hasDraft(this.state) ? this.state.targetSummary : '';
+    this.control('status').textContent = this.state.status;
   }
 
   private async run(action: Action) {
-    if (this.working) return;
+    if (isWorking(this.state)) return;
+
+    let candidate: Candidate;
     try {
-      const candidate = this.candidate();
-      if (action !== 'generate') this.requireCurrent(candidate);
-      this.working = true;
-      this.render();
-      const response = await request(candidate, action, this.draft, this.proof, this.confirmationToken, this.confirmation.checked);
-      await this.accept(action, response, candidate);
+      candidate = this.candidate();
     } catch (error) {
-      if (action === 'record') this.reset();
-      this.setStatus(error instanceof Error ? error.message : 'The recorder request failed.');
-    } finally {
-      this.working = false;
-      this.render();
-    }
-  }
-
-  private requireCurrent(candidate: Candidate) {
-    if (JSON.stringify(candidate) !== this.fingerprint) {
-      this.reset();
-      throw new Error('Inputs changed. Generate a fresh draft.');
-    }
-  }
-
-  private async accept(action: Action, response: ReversibilityReply, candidate: Candidate) {
-    if (!response.ok) throw new Error(replyError(response));
-    if (action === 'activate') {
-      this.reset();
-      await this.onSaved();
-      this.setStatus('Tested contract saved.');
+      this.transition({ ...this.state, status: error instanceof Error ? error.message : 'The recorder request failed.' });
       return;
     }
-    this.fingerprint = JSON.stringify(candidate);
-    this.requireCurrent(this.candidate());
-    if (!response.draft) throw new Error('The daemon did not return a draft.');
-    this.updatePreview(response, response.draft, candidate);
-  }
 
-  private updatePreview(response: ReversibilityReply, draft: ReversibilityDraft, candidate: Candidate) {
-    this.draft = draft;
-    this.confirmationToken = response.confirmationToken ?? this.confirmationToken;
-    this.testForward = response.testForward ?? this.testForward;
-    this.proof = response.reviewToken;
-    this.confirmation.checked = false;
-    const test = candidate.request.testTarget;
-    const fields = Object.keys(test.args).map(key => `${key}: [REDACTED]`).join(', ');
-    this.control('target').textContent = `Target: ${test.server} · Forward: ${this.testForward} · Arguments: ${fields || 'none'}`;
-    this.setStatus(this.proof
-      ? 'Test passed. Cleanup restored the starting state. Activate the reviewed contract when ready.'
-      : 'Draft validated. Review the target and confirm before starting the test.');
+    const fingerprint = JSON.stringify(candidate);
+    if (action !== 'generate') {
+      if (!hasDraft(this.state) || this.state.fingerprint !== fingerprint) {
+        this.transition({ phase: 'idle', status: 'Inputs changed. Generate a fresh draft.' });
+        return;
+      }
+    }
+
+    const token = this.gate.next();
+    const prev = this.state;
+
+    if (action === 'generate') {
+      this.transition({ phase: 'generating', fingerprint, status: 'Validating draft…' });
+    } else if (action === 'record') {
+      if ((prev.phase !== 'draft_ready' && prev.phase !== 'test_passed') || !prev.confirmed) {
+        this.transition({ ...prev, status: 'Confirm the isolated test first.' });
+        return;
+      }
+      this.transition({
+        phase: 'recording',
+        fingerprint: prev.fingerprint,
+        draft: prev.draft,
+        confirmationToken: prev.confirmationToken,
+        testForward: prev.testForward,
+        targetSummary: prev.targetSummary,
+        status: 'Running isolated test…',
+      });
+    } else {
+      if (prev.phase !== 'test_passed') {
+        this.transition({ ...prev, status: 'Pass the isolated test before activating.' });
+        return;
+      }
+      this.transition({
+        phase: 'activating',
+        fingerprint: prev.fingerprint,
+        draft: prev.draft,
+        confirmationToken: prev.confirmationToken,
+        testForward: prev.testForward,
+        targetSummary: prev.targetSummary,
+        reviewToken: prev.reviewToken,
+        status: 'Activating tested contract…',
+      });
+    }
+
+    try {
+      const response = await sendRequest(candidate, action, prev);
+      if (!this.gate.isCurrent(token)) return;
+      if (!response.ok) throw new Error(replyError(response));
+
+      if (action === 'activate') {
+        await this.onSaved();
+        if (this.gate.isCurrent(token)) {
+          this.transition({ phase: 'idle', status: 'Tested contract saved.' });
+        }
+        return;
+      }
+
+      if (JSON.stringify(this.candidate()) !== fingerprint) {
+        this.transition({ phase: 'idle', status: 'Inputs changed. Generate a fresh draft.' });
+        return;
+      }
+      if (!response.draft) throw new Error('The daemon did not return a draft.');
+
+      const confirmationToken = response.confirmationToken ?? (hasDraft(prev) ? prev.confirmationToken : '');
+      const testForward = response.testForward ?? (hasDraft(prev) ? prev.testForward : '');
+      const snapshot: DraftSnapshot = {
+        fingerprint,
+        draft: response.draft,
+        confirmationToken,
+        testForward,
+        targetSummary: formatTargetSummary(candidate, testForward),
+      };
+
+      if (response.reviewToken) {
+        this.transition({
+          phase: 'test_passed',
+          ...snapshot,
+          reviewToken: response.reviewToken,
+          confirmed: false,
+          status: 'Test passed. Cleanup restored the starting state. Activate the reviewed contract when ready.',
+        });
+      } else {
+        this.transition({
+          phase: 'draft_ready',
+          ...snapshot,
+          confirmed: false,
+          status: 'Draft validated. Review the target and confirm before starting the test.',
+        });
+      }
+    } catch (error) {
+      if (!this.gate.isCurrent(token)) return;
+      const message = error instanceof Error ? error.message : 'The recorder request failed.';
+      if (action === 'record') {
+        this.transition({ phase: 'idle', status: message });
+      } else if (action === 'activate' && prev.phase === 'test_passed') {
+        this.transition({ ...prev, status: message });
+      } else {
+        this.transition({ ...prev, status: message });
+      }
+    }
   }
 }
 
-function request(candidate: Candidate, action: 'generate' | 'record' | 'activate', draft: ReversibilityDraft | undefined, proof: string | undefined, confirmationToken: string, confirmed: boolean): Promise<ReversibilityReply> {
+function sendRequest(candidate: Candidate, action: Action, state: RecorderState): Promise<ReversibilityReply> {
   if (action === 'generate') return api.reversibility('draft', candidate.request, candidate.profile);
-  if (!draft) throw new Error('Generate a draft first.');
-  const payload = { draft: candidate.request, revisions: draft.revisions };
+  if (!hasDraft(state)) throw new Error('Generate a draft first.');
+  const payload = { draft: candidate.request, revisions: state.draft.revisions };
   if (action === 'record') {
-    if (!confirmed) throw new Error('Confirm the isolated test first.');
-    return api.reversibility('record', { ...payload, confirmationToken, confirmed }, candidate.profile);
+    return api.reversibility('record', { ...payload, confirmationToken: state.confirmationToken, confirmed: true }, candidate.profile);
   }
-  if (!proof) throw new Error('Pass the isolated test before activating.');
-  return api.reversibility('activate', { ...payload, reviewToken: proof, alias: candidate.alias }, candidate.profile);
+  if (state.phase !== 'test_passed') throw new Error('Pass the isolated test before activating.');
+  return api.reversibility('activate', { ...payload, reviewToken: state.reviewToken, alias: candidate.alias }, candidate.profile);
 }
 
 function replyError(response: ReversibilityReply): string {

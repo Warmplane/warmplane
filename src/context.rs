@@ -145,31 +145,6 @@ pub fn resolve_request_context(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_context_resolution_combines_payload_and_headers() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-request-id", "hdr-req-123".parse().unwrap());
-        headers.insert("x-actor-id", "hdr-actor-9".parse().unwrap());
-
-        let payload_ctx = RequestContext {
-            operation_id: Some("payload-op-1".to_string()),
-            ..Default::default()
-        };
-
-        let req_id = resolve_request_id(None, &headers, "fallback-1".to_string());
-        assert_eq!(req_id, "hdr-req-123");
-
-        let resolved_ctx = resolve_request_context(Some(payload_ctx), &headers);
-        assert_eq!(resolved_ctx.operation_id.as_deref(), Some("payload-op-1"));
-        assert_eq!(resolved_ctx.actor_id.as_deref(), Some("hdr-actor-9"));
-        assert_eq!(resolved_ctx.work_item_id, None);
-    }
-}
-
 /// Active profile context resolved from incoming request headers, query parameters, or CLI flags.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileContext {
@@ -240,5 +215,30 @@ impl ProfileContext {
     /// Returns `true` if a specific profile constellation is actively selected.
     pub fn is_scoped(&self) -> bool {
         self.profile_id.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_context_resolution_combines_payload_and_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-request-id", "hdr-req-123".parse().unwrap());
+        headers.insert("x-actor-id", "hdr-actor-9".parse().unwrap());
+
+        let payload_ctx = RequestContext {
+            operation_id: Some("payload-op-1".to_string()),
+            ..Default::default()
+        };
+
+        let req_id = resolve_request_id(None, &headers, "fallback-1".to_string());
+        assert_eq!(req_id, "hdr-req-123");
+
+        let resolved_ctx = resolve_request_context(Some(payload_ctx), &headers);
+        assert_eq!(resolved_ctx.operation_id.as_deref(), Some("payload-op-1"));
+        assert_eq!(resolved_ctx.actor_id.as_deref(), Some("hdr-actor-9"));
+        assert_eq!(resolved_ctx.work_item_id, None);
     }
 }

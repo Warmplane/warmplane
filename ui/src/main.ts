@@ -1,23 +1,36 @@
 import { bindReversibilityRecorder } from './components/reversibility-recorder';
 import { escapeHtml } from './escape';
-import { store, BatchStepState, AppState } from './state';
+import { store, ActiveModal, BatchStepState, AppState, TabId } from './state';
+import { AuthState, RequestGate, asyncError, asyncIdle, asyncLoading, asyncReady, isAsyncReady } from './machine';
 import { api, apiError } from './api';
-import type { McpServerConfig, PolicyConfig, ReversibilityConfig } from './api';
+import type { McpServerConfig, PolicyConfig, ReversibilityClass, ReversibilityConfig } from './api';
 import { readResultRules, readWebhook } from './components/trust-settings';
-import { renderOverview } from './components/overview';
-import { renderServers, serverConnection } from './components/servers';
+import { renderOverview, renderOverviewClientPills } from './components/overview';
+import { renderServers, renderServerClientRows, serverConnection } from './components/servers';
 import { renderPlayground, renderResourceList, renderPromptList, generateSampleArgsFromSchema } from './components/playground';
 import { renderTasks } from './components/tasks';
 import { renderUndoFeed } from './components/undo';
-import { renderAudit } from './components/audit';
+import { renderAudit, renderAuditResultsSection } from './components/audit';
 import { renderPolicy } from './components/policy';
 import { mountToolPinReview } from './components/tool-pins';
 import { getSavedAlias, renderAliasList, renderAliases } from './components/aliases';
-import type { AliasKind, AliasTestStatus } from './components/aliases';
+import type { AliasFormState, AliasKind, AliasTestStatus } from './components/aliases';
 import { bindCapabilityAutocomplete, closeCapabilitySuggestions } from './components/capability-autocomplete';
 import { renderProfiles } from './components/profiles';
 import { renderSecrets } from './components/secrets';
-import { SERVER_TEMPLATES, ServerTemplate, findTemplateForServer } from './templates';
+import { SERVER_TEMPLATES, findTemplateForServer } from './templates';
+
+const STATIC_MODAL_IDS: Partial<Record<ActiveModal['kind'], string>> = {
+  'trust-access': 'modal-trust-access',
+  'server-editor': 'modal-add-server',
+  'templates': 'modal-templates',
+  'configure-template': 'modal-configure-template',
+  'profile-editor': 'modal-add-profile',
+  'client-attach': 'modal-client-attach',
+  'server-diagnostics': 'modal-server-diagnostics',
+  'import-ecosystem': 'modal-import',
+  'task-inspector': 'modal-task-inspector',
+};
 
 function formatServerSupervision(connection: ReturnType<typeof serverConnection>, server: McpServerConfig | undefined) {
   if (!connection.editable) return connection.address;
@@ -25,14 +38,18 @@ function formatServerSupervision(connection: ReturnType<typeof serverConnection>
 }
 
 class WarmplaneApp {
-  private activeTemplateCategory: string = 'all';
-  private activeTemplateFilter: string = '';
-  private selectedTemplate: ServerTemplate | null = null;
-  private pendingClientId: string | null = null;
-  private taskRefresh = 0;
-  private approvalRefresh = 0;
-  private configIdentity = 0;
+  private taskGate = new RequestGate();
+  private approvalGate = new RequestGate();
+  private configGate = new RequestGate();
+  private undoGate = new RequestGate();
+  private modalGate = new RequestGate();
+  private auditGate = new RequestGate();
+  private auditVerifyGate = new RequestGate();
   private savingTrustPolicy = false;
+  private mutatingPolicy = false;
+  private testingWebhook = false;
+  private backgroundRefreshDepth = 0;
+  private pendingBackgroundRender = false;
 
   async init() {
     const port = window.location.port ? `:${window.location.port}` : '';
@@ -43,14 +60,97 @@ class WarmplaneApp {
     this.initSSE();
     this.bindUndoFeedActions();
     this.bindApprovalActions();
+    this.bindBackgroundRenderFlush();
+    window.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && store.getState().activeModal.kind !== 'none') {
+        this.closeModals();
+      }
+    });
     this.render();
 
     store.subscribe(() => {
+      if (this.backgroundRefreshDepth > 0 && this.isEditingMainForm()) {
+        this.pendingBackgroundRender = true;
+        return;
+      }
+      this.pendingBackgroundRender = false;
       this.render();
     });
     window.setInterval(() => {
-      if (store.getState().activeTab === 'undo') this.render();
+      this.tickUndoCountdowns();
     }, 1000);
+  }
+
+  private async withBusyAction(key: string, fn: () => Promise<void>) {
+    const current = store.getState().busyActions;
+    if (current.includes(key)) return;
+    store.setState({ busyActions: [...current, key] });
+    try {
+      await fn();
+    } finally {
+      store.setState({ busyActions: store.getState().busyActions.filter(k => k !== key) });
+    }
+  }
+
+  private tickUndoCountdowns() {
+    if (store.getState().activeTab !== 'undo') return;
+    const now = Date.now();
+    document.querySelectorAll<HTMLElement>('[data-undo-countdown]').forEach(card => {
+      const deadline = Number(card.dataset.deadlineMs || 0);
+      const total = Math.max(1, Number(card.dataset.totalSecs || 1));
+      const remaining = Math.max(0, Math.ceil((deadline - now) / 1000));
+      const label = card.querySelector<HTMLElement>('[data-countdown-label]');
+      const progress = card.querySelector<HTMLProgressElement>('progress');
+      if (label) {
+        label.textContent = card.dataset.undoCountdown === 'held'
+          ? `${remaining}s until release`
+          : (remaining > 0 ? `${remaining}s remaining` : 'Window expired');
+      }
+      if (progress) {
+        progress.value = Math.min(remaining, total);
+        progress.max = total;
+      }
+      if (remaining === 0) {
+        const btn = card.querySelector<HTMLButtonElement>('[data-undo-action="cancel-task"], [data-undo-action="execute"]');
+        if (btn) btn.disabled = true;
+      }
+    });
+  }
+
+  private readAuthState(): AuthState {
+    return {
+      trustAdmin: api.hasTrustToken(),
+      approvalOperator: api.hasApprovalToken(),
+    };
+  }
+
+  private isEditingMainForm(): boolean {
+    const mainEl = document.getElementById('app-main');
+    const active = document.activeElement;
+    if (!mainEl || !(active instanceof HTMLElement) || !mainEl.contains(active)) return false;
+    return active.matches('input, textarea, select, [contenteditable="true"]');
+  }
+
+  private bindBackgroundRenderFlush() {
+    const mainEl = document.getElementById('app-main');
+    mainEl?.addEventListener('focusout', () => {
+      if (!this.pendingBackgroundRender) return;
+      queueMicrotask(() => {
+        if (this.pendingBackgroundRender && !this.isEditingMainForm()) {
+          this.pendingBackgroundRender = false;
+          this.render();
+        }
+      });
+    });
+  }
+
+  private async runBackgroundRefresh(task: () => Promise<void>) {
+    this.backgroundRefreshDepth++;
+    try {
+      await task();
+    } finally {
+      this.backgroundRefreshDepth--;
+    }
   }
 
   private auditSearchTimeout: any = null;
@@ -74,12 +174,8 @@ class WarmplaneApp {
         if (!state.undoLoading) void this.refreshUndo(Math.max(0, state.undoOffset + (action === 'next' ? 50 : -50)));
       } else if (action === 'refresh') {
         void this.refreshUndo();
-      } else if (action === 'cancel-task' && targetId) {
-        void this.cancelHeldTask(targetId);
-      } else if (action === 'rollback' && targetId) {
-        void this.rollbackWorkItem(targetId);
-      } else if (action === 'execute' && targetId) {
-        void this.executeUndo(targetId);
+      } else if ((action === 'cancel-task' || action === 'rollback' || action === 'execute') && targetId) {
+        void this.runUndoFeedAction(action, targetId);
       }
     });
   }
@@ -91,10 +187,10 @@ class WarmplaneApp {
       event.preventDefault();
       const token = event.target.querySelector<HTMLInputElement>('#approval-operator-token');
       if (token?.value.trim()) {
-        this.configIdentity++;
+        this.configGate.invalidate();
         api.setApprovalToken(token.value.trim());
         token.value = '';
-        store.setState({ approvals: [], tasks: [], approvalError: null, taskError: null });
+        store.setState({ auth: this.readAuthState(), approvals: [], tasks: [], approvalError: null, taskError: null });
         void this.refreshData();
       } else {
         void Promise.all([this.refreshApprovals(), this.refreshTasks()]);
@@ -113,7 +209,7 @@ class WarmplaneApp {
   async refreshData() {
     try {
       const state = store.getState();
-      const identity = this.configIdentity;
+      const identity = this.configGate.current();
       const filters = state.auditFilters;
       const prof = state.activeProfile || undefined;
       const [configRes, capsRes, resRes, promptsRes, eventsRes, auditEventsRes, auditStatsRes, clientsRes, secretsRes] = await Promise.all([
@@ -137,97 +233,88 @@ class WarmplaneApp {
         this.refreshTasks(),
       ]);
 
-      if (identity !== this.configIdentity || state.activeProfile !== store.getState().activeProfile) return;
+      if (!this.configGate.isCurrent(identity) || state.activeProfile !== store.getState().activeProfile) return;
+
+      const latest = store.getState();
+      const patch: Partial<AppState> = {};
 
       if (clientsRes && clientsRes.ok && Array.isArray(clientsRes.clients)) {
-        store.setState({ clients: clientsRes.clients });
+        patch.clients = clientsRes.clients;
       }
 
       if (secretsRes && secretsRes.ok && Array.isArray(secretsRes.secrets)) {
-        store.setState({ secrets: secretsRes.secrets });
+        patch.secrets = secretsRes.secrets;
       }
 
       if (configRes.ok) {
-        store.setState({
-          configReady: true,
-          configError: null,
-          configPath: configRes.config_path,
-          config: configRes.config,
-          serverStatuses: configRes.server_statuses || {},
-          circuitBreakers: configRes.circuit_breakers || [],
-          metrics: {
-            totalCatalogRequests: configRes.metrics?.total_catalog_requests || 0,
-            totalEtagHits: configRes.metrics?.total_etag_hits || 0,
-            totalToolCalls: configRes.metrics?.total_tool_calls || 0,
-            totalToolDurationUs: configRes.metrics?.total_tool_duration_us || 0,
-          }
-        });
+        patch.configState = asyncReady(configRes.config);
+        patch.configPath = configRes.config_path;
+        patch.config = configRes.config;
+        patch.serverStatuses = configRes.server_statuses || {};
+        patch.circuitBreakers = configRes.circuit_breakers || [];
+        patch.metrics = {
+          totalCatalogRequests: configRes.metrics?.total_catalog_requests || 0,
+          totalEtagHits: configRes.metrics?.total_etag_hits || 0,
+          totalToolCalls: configRes.metrics?.total_tool_calls || 0,
+          totalToolDurationUs: configRes.metrics?.total_tool_duration_us || 0,
+        };
       } else {
-        store.setState({ configReady: false, configError: apiError(configRes, 'Configuration could not be loaded.') });
+        patch.configState = asyncError(apiError(configRes, 'Configuration could not be loaded.'));
       }
 
       if (capsRes && Array.isArray(capsRes.capabilities)) {
-        const currentSelectedCapId = store.getState().selectedCapabilityId;
+        const currentSelectedCapId = latest.selectedCapabilityId;
         const capExists = capsRes.capabilities.some(c => c.id === currentSelectedCapId);
-        const newSelectedCapId = capExists ? currentSelectedCapId : (capsRes.capabilities.length > 0 ? capsRes.capabilities[0].id : null);
-
-        store.setState({
-          capabilities: capsRes.capabilities,
-          capabilitiesHiddenByPolicy: capsRes.hidden_by_policy || 0,
-          selectedCapabilityId: newSelectedCapId,
-        });
+        patch.capabilities = capsRes.capabilities;
+        patch.capabilitiesHiddenByPolicy = capsRes.hidden_by_policy || 0;
+        patch.selectedCapabilityId = capExists ? currentSelectedCapId : (capsRes.capabilities.length > 0 ? capsRes.capabilities[0].id : null);
       }
 
       if (resRes && Array.isArray(resRes.resources)) {
-        const currentSelectedId = store.getState().selectedResourceId;
+        const currentSelectedId = latest.selectedResourceId;
         const resExists = resRes.resources.some(r => (r.uri === currentSelectedId || r.id === currentSelectedId));
-        const newSelectedId = resExists ? currentSelectedId : (resRes.resources.length > 0 ? (resRes.resources[0].uri || resRes.resources[0].id || null) : null);
-
-        store.setState({
-          resources: resRes.resources,
-          resourcesHiddenByPolicy: resRes.hidden_by_policy || 0,
-          selectedResourceId: newSelectedId,
-        });
+        patch.resources = resRes.resources;
+        patch.resourcesHiddenByPolicy = resRes.hidden_by_policy || 0;
+        patch.selectedResourceId = resExists ? currentSelectedId : (resRes.resources.length > 0 ? (resRes.resources[0].uri || resRes.resources[0].id || null) : null);
       }
 
       if (promptsRes && Array.isArray(promptsRes.prompts)) {
-        const currentSelectedId = store.getState().selectedPromptId;
+        const currentSelectedId = latest.selectedPromptId;
         const promptExists = promptsRes.prompts.some(p => (p.name === currentSelectedId || p.id === currentSelectedId));
-        const newSelectedId = promptExists ? currentSelectedId : (promptsRes.prompts.length > 0 ? (promptsRes.prompts[0].name || promptsRes.prompts[0].id || null) : null);
-
-        store.setState({
-          prompts: promptsRes.prompts,
-          promptsHiddenByPolicy: promptsRes.hidden_by_policy || 0,
-          selectedPromptId: newSelectedId,
-        });
+        patch.prompts = promptsRes.prompts;
+        patch.promptsHiddenByPolicy = promptsRes.hidden_by_policy || 0;
+        patch.selectedPromptId = promptExists ? currentSelectedId : (promptsRes.prompts.length > 0 ? (promptsRes.prompts[0].name || promptsRes.prompts[0].id || null) : null);
       }
 
       if (eventsRes && Array.isArray(eventsRes.events)) {
-        store.setState({
-          catalogEvents: eventsRes.events
-        });
+        patch.catalogEvents = eventsRes.events;
       }
 
-      await this.refreshUndo();
-
       if (auditEventsRes && Array.isArray(auditEventsRes.events)) {
-        store.setState({
-          auditEvents: auditEventsRes.events,
-          auditTotal: auditEventsRes.total ?? auditEventsRes.events.length,
-        });
+        patch.auditEvents = auditEventsRes.events;
+        patch.auditTotal = auditEventsRes.total ?? auditEventsRes.events.length;
       }
 
       if (auditStatsRes && auditStatsRes.ok) {
-        store.setState({
-          auditStats: auditStatsRes
-        });
+        patch.auditStats = auditStatsRes;
+        if (
+          latest.auditVerification.status === 'ready' &&
+          latest.auditStats &&
+          auditStatsRes.total_events !== latest.auditStats.total_events
+        ) {
+          patch.auditVerification = asyncIdle();
+        }
       }
+
+      store.setState(patch);
+      await this.refreshUndo();
     } catch (e) {
       console.error('Failed to fetch daemon state:', e);
     }
   }
 
-  async refreshAuditEvents() {
+  async refreshAuditEvents(patchResultsOnly = false) {
+    const token = this.auditGate.next();
     try {
       const state = store.getState();
       const filters = state.auditFilters;
@@ -242,15 +329,31 @@ class WarmplaneApp {
         }),
         api.getAuditStats()
       ]);
+      if (!this.auditGate.isCurrent(token)) return;
+      const latest = store.getState();
+      const patch: Partial<AppState> = {};
       if (auditEventsRes && Array.isArray(auditEventsRes.events)) {
-        store.setState({
-          auditEvents: auditEventsRes.events,
-          auditTotal: auditEventsRes.total ?? auditEventsRes.events.length,
-        });
+        patch.auditEvents = auditEventsRes.events;
+        patch.auditTotal = auditEventsRes.total ?? auditEventsRes.events.length;
       }
       if (auditStatsRes && auditStatsRes.ok) {
-        store.setState({ auditStats: auditStatsRes });
+        patch.auditStats = auditStatsRes;
+        if (
+          latest.auditVerification.status === 'ready' &&
+          latest.auditStats &&
+          auditStatsRes.total_events !== latest.auditStats.total_events
+        ) {
+          patch.auditVerification = asyncIdle();
+        }
       }
+      const searchFocused = patchResultsOnly && document.activeElement?.id === 'audit-search-input';
+      if (searchFocused) {
+        Object.assign(latest, patch);
+        const region = document.getElementById('audit-results-region');
+        if (region) region.innerHTML = renderAuditResultsSection(latest);
+        return;
+      }
+      store.setState(patch);
     } catch (e) {
       console.error('Failed to refresh audit events:', e);
     }
@@ -258,11 +361,10 @@ class WarmplaneApp {
 
   handleAuditSearchInput(val: string) {
     const state = store.getState();
-    const newFilters = { ...state.auditFilters, search: val, offset: 0 };
-    store.setState({ auditFilters: newFilters });
+    state.auditFilters = { ...state.auditFilters, search: val, offset: 0 };
     clearTimeout(this.auditSearchTimeout);
     this.auditSearchTimeout = setTimeout(() => {
-      this.refreshAuditEvents();
+      void this.refreshAuditEvents(true);
     }, 250);
   }
 
@@ -336,22 +438,32 @@ class WarmplaneApp {
 
   selectAuditEvent(id: string | null) {
     if (!id) {
-      store.setState({ auditSelectedEvent: null });
+      this.closeModals();
       return;
     }
     const state = store.getState();
     const found = state.auditEvents.find(e => e.id === id) || null;
-    store.setState({ auditSelectedEvent: found });
+    if (found) this.openModal({ kind: 'audit-event', event: found });
+    else this.closeModals();
   }
 
   async verifyAuditChain() {
+    if (store.getState().auditVerification.status === 'loading') return;
+    const token = this.auditVerifyGate.next();
+    store.setState({ auditVerification: asyncLoading() });
     try {
       const res = await api.verifyAuditChain();
+      if (!this.auditVerifyGate.isCurrent(token)) return;
       if (res && res.report) {
-        store.setState({ auditVerification: res.report });
+        store.setState({ auditVerification: asyncReady(res.report) });
+      } else {
+        store.setState({ auditVerification: asyncError('Verification report unavailable.') });
       }
     } catch (e) {
       console.error('Failed to verify audit chain:', e);
+      if (this.auditVerifyGate.isCurrent(token)) {
+        store.setState({ auditVerification: asyncError('Could not verify audit chain.') });
+      }
     }
   }
 
@@ -365,10 +477,10 @@ class WarmplaneApp {
   }
 
   async refreshApprovals() {
-    const generation = ++this.approvalRefresh;
+    const generation = this.approvalGate.next();
     const failed = 'Could not load approval tickets.';
     const response = await api.listApprovals().catch(() => ({ ok: false, approvals: [], error: failed }));
-    if (generation === this.approvalRefresh) {
+    if (this.approvalGate.isCurrent(generation)) {
       store.setState({
         approvals: response.approvals ?? [],
         approvalError: response.ok ? null : apiError(response, failed),
@@ -377,26 +489,27 @@ class WarmplaneApp {
   }
 
   openTrustAccess() {
-    this.closeModals();
-    const modal = document.getElementById('modal-trust-access');
     const input = document.querySelector<HTMLInputElement>('#trust-access-token');
     const disconnect = document.querySelector<HTMLButtonElement>('#trust-disconnect');
     const status = document.getElementById('trust-access-status');
     if (disconnect) disconnect.hidden = !api.hasTrustToken();
     if (status) status.textContent = api.hasTrustToken() ? 'Connected for this tab.' : 'Use a trust administrator credential to load and edit protected configuration.';
     if (input) input.value = '';
-    modal?.classList.add('active');
+    this.openModal({ kind: 'trust-access', submitting: false });
     input?.focus();
   }
 
   async connectTrustAdministrator(event: SubmitEvent) {
     event.preventDefault();
+    const modal = store.getState().activeModal;
+    if (modal.kind === 'trust-access' && modal.submitting) return;
     const form = event.currentTarget as HTMLFormElement;
     const input = form.querySelector<HTMLInputElement>('#trust-access-token')!;
     const status = form.querySelector<HTMLElement>('#trust-access-status')!;
     const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     const token = input.value.trim();
     if (!token || submit.disabled) return;
+    store.setState({ activeModal: { kind: 'trust-access', submitting: true } });
     submit.disabled = true;
     input.readOnly = true;
     status.textContent = 'Checking administrator access…';
@@ -413,6 +526,9 @@ class WarmplaneApp {
     } finally {
       submit.disabled = false;
       input.readOnly = false;
+      if (store.getState().activeModal.kind === 'trust-access') {
+        store.setState({ activeModal: { kind: 'trust-access', submitting: false } });
+      }
     }
   }
 
@@ -421,39 +537,55 @@ class WarmplaneApp {
   }
 
   private async setTrustAccess(token: string) {
-    this.configIdentity++;
+    this.configGate.invalidate();
     api.setTrustToken(token);
-    document.getElementById('tool-pins-panel')?.remove();
-    store.setState({ config: { mcpServers: {} }, configReady: false, configError: null, tasks: [], approvals: [] });
+    store.setState({
+      auth: this.readAuthState(),
+      config: { mcpServers: {} },
+      configState: asyncLoading(),
+      tasks: [],
+      approvals: [],
+    });
     this.closeModals();
-    const button = document.getElementById('trust-access-button');
-    if (button) button.textContent = token ? 'Trust access · Connected' : 'Trust access';
     await this.refreshData();
   }
 
   initSSE() {
     try {
+      store.setState({ sseStatus: 'connecting' });
       const sse = new EventSource('/v1/resources/updates');
-      sse.onmessage = (e) => {
-        store.addEventLog('SSE', '/v1/resources/updates', 'UPDATED', '0.1ms');
-        this.refreshData();
+      sse.onopen = () => {
+        if (store.getState().sseStatus !== 'open') {
+          void this.runBackgroundRefresh(async () => {
+            store.setState({ sseStatus: 'open' });
+          });
+        }
+      };
+      sse.onmessage = () => {
+        void this.runBackgroundRefresh(async () => {
+          store.addEventLog('SSE', '/v1/resources/updates', 'UPDATED', '0.1ms');
+          await this.refreshData();
+        });
       };
       sse.addEventListener('action_capsule', () => {
-        this.refreshUndo();
-        this.refreshTasks();
+        void this.runBackgroundRefresh(async () => {
+          await Promise.all([this.refreshUndo(), this.refreshTasks()]);
+        });
       });
       sse.addEventListener('error', () => {
-        if (store.getState().activeTab === 'undo') this.refreshUndo();
+        void this.runBackgroundRefresh(async () => {
+          store.setState({ sseStatus: 'degraded' });
+          if (store.getState().activeTab === 'undo') await this.refreshUndo();
+        });
       });
-    } catch (e) {
+    } catch {
+      store.setState({ sseStatus: 'degraded' });
       console.warn('SSE connection unavailable');
     }
   }
 
-  private undoRequestGeneration = 0;
-
   async refreshUndo(offset = store.getState().undoOffset) {
-    const generation = ++this.undoRequestGeneration;
+    const generation = this.undoGate.next();
     const changingPage = offset !== store.getState().undoOffset;
     store.setState({
       undoLoading: true,
@@ -462,11 +594,11 @@ class WarmplaneApp {
     });
     try {
       let response = await api.listUndo(offset, 50);
-      if (generation !== this.undoRequestGeneration) return;
+      if (!this.undoGate.isCurrent(generation)) return;
       if (response.ok && response.result && offset > 0 && offset >= response.result.total) {
         offset = Math.max(0, Math.floor((response.result.total - 1) / 50) * 50);
         response = await api.listUndo(offset, 50);
-        if (generation !== this.undoRequestGeneration) return;
+        if (!this.undoGate.isCurrent(generation)) return;
       }
       if (response.ok && response.result && Array.isArray(response.result.entries)) {
         store.setState({
@@ -480,31 +612,46 @@ class WarmplaneApp {
         store.setState({ undoLoading: false, undoError: response.error?.message || response.error?.code || 'Undo entries could not be loaded.' });
       }
     } catch (error: any) {
-      if (generation === this.undoRequestGeneration) {
+      if (this.undoGate.isCurrent(generation)) {
         store.setState({ undoLoading: false, undoError: error?.message || 'Undo entries could not be loaded.' });
       }
     }
   }
 
-  async executeUndo(undoId: string) {
-    if (!confirm('Run the configured inverse for this action?')) return;
-    const response = await api.executeUndo(undoId);
-    if (!response.ok) alert(`Undo failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
-    await this.refreshUndo();
-  }
+  private async runUndoFeedAction(action: 'execute' | 'rollback' | 'cancel-task', targetId: string) {
+    const spec = action === 'execute'
+      ? {
+          prompt: 'Run the configured inverse for this action?',
+          busyKey: `undo:${targetId}`,
+          run: () => api.executeUndo(targetId),
+          failurePrefix: 'Undo failed',
+          fallbackError: 'Request failed',
+          refresh: () => this.refreshUndo(),
+        }
+      : action === 'rollback'
+      ? {
+          prompt: 'Run configured inverses for this work item in reverse order?',
+          busyKey: `rollback:${targetId}`,
+          run: () => api.rollbackWorkItem(targetId),
+          failurePrefix: 'Rollback incomplete',
+          fallbackError: 'One or more inverses failed',
+          refresh: () => this.refreshUndo(),
+        }
+      : {
+          prompt: 'Cancel this send before it is released?',
+          busyKey: `cancel-task:${targetId}`,
+          run: () => api.cancelTask(targetId, 'Cancelled from Action Feed', store.getState().activeProfile ?? undefined),
+          failurePrefix: 'Cancellation failed',
+          fallbackError: 'Request failed',
+          refresh: () => this.refreshTasks(),
+        };
 
-  async rollbackWorkItem(workItemId: string) {
-    if (!confirm('Run configured inverses for this work item in reverse order?')) return;
-    const response = await api.rollbackWorkItem(workItemId);
-    if (!response.ok) alert(`Rollback incomplete: ${response.error?.message || response.error?.code || 'One or more inverses failed'}`);
-    await this.refreshUndo();
-  }
-
-  async cancelHeldTask(taskId: string) {
-    if (!confirm('Cancel this send before it is released?')) return;
-    const response = await api.cancelTask(taskId, 'Cancelled from Control Deck Action Feed', store.getState().activeProfile ?? undefined);
-    if (!response.ok) alert(`Cancellation failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
-    await this.refreshTasks();
+    if (!confirm(spec.prompt)) return;
+    await this.withBusyAction(spec.busyKey, async () => {
+      const response = await spec.run();
+      if (!response.ok) alert(`${spec.failurePrefix}: ${response.error?.message || response.error?.code || spec.fallbackError}`);
+      await spec.refresh();
+    });
   }
 
   async testUndoContract(alias: string) {
@@ -518,7 +665,7 @@ class WarmplaneApp {
     }
   }
 
-  switchTab(tab: 'overview' | 'servers' | 'playground' | 'tasks' | 'undo' | 'approvals' | 'audit' | 'policy' | 'secrets' | 'aliases' | 'profiles') {
+  switchTab(tab: TabId) {
     store.setState({ activeTab: tab });
     this.refreshData();
   }
@@ -527,6 +674,12 @@ class WarmplaneApp {
     const state = store.getState();
     const mainEl = document.getElementById('app-main');
     if (!mainEl) return;
+
+    const trustBtn = document.getElementById('trust-access-button');
+    if (trustBtn) {
+      trustBtn.textContent = state.auth.trustAdmin ? 'Trust access · Connected' : 'Trust access';
+    }
+    this.syncModalBackdrop(state.activeModal);
 
     // Update nav item active states and badges
     const inputReqTasks = (state.tasks || []).filter(t => t.status === 'input_required').length;
@@ -541,7 +694,7 @@ class WarmplaneApp {
 
     document.querySelectorAll('.nav-item').forEach(el => {
       const tabAttr = el.getAttribute('data-tab');
-      if (tabAttr === state.activeTab || (state.activeTab === 'tasks' && tabAttr === 'approvals') || (state.activeTab === 'approvals' && tabAttr === 'tasks')) {
+      if (tabAttr === state.activeTab) {
         el.classList.add('active');
       } else {
         el.classList.remove('active');
@@ -550,20 +703,19 @@ class WarmplaneApp {
 
     // Update top title
     const titleEl = document.getElementById('top-title');
-    const titles: Record<string, string> = {
-      overview: 'Overview Cockpit',
-      servers: 'Server Hub & Connections',
-      playground: 'MCP Capability Playground',
-      tasks: 'SEP-2663 Tasks & HITL Review',
+    const titles: Record<TabId, string> = {
+      overview: 'Overview',
+      servers: 'Servers',
+      playground: 'Playground',
+      tasks: 'Tasks & Approvals',
       undo: 'Action Feed & Undo',
-      approvals: 'SEP-2663 Tasks & HITL Review',
-      audit: 'WORM Audit & Compliance Ledger',
-      policy: 'Security Governance & Redaction',
-      secrets: 'Native OS Keychain & Secrets Vault',
-      aliases: 'Facade & Alias Studio',
-      profiles: 'Server Constellation Profiles'
+      audit: 'Audit Trail',
+      policy: 'Policy & Redaction',
+      secrets: 'Secrets & Keychain',
+      aliases: 'Aliases',
+      profiles: 'Profiles'
     };
-    if (titleEl) titleEl.textContent = titles[state.activeTab] || 'Control Deck';
+    if (titleEl) titleEl.textContent = titles[state.activeTab] || 'Warmplane';
 
     // Update top bar profile selector
     this.renderTopProfileSelector();
@@ -579,7 +731,6 @@ class WarmplaneApp {
         mainEl.innerHTML = renderPlayground();
         break;
       case 'tasks':
-      case 'approvals':
         mainEl.innerHTML = renderTasks(state);
         break;
       case 'undo':
@@ -606,7 +757,6 @@ class WarmplaneApp {
   toggleClientsCollapse() {
     const current = store.getState().clientsCollapsed;
     store.setState({ clientsCollapsed: !current });
-    this.render();
   }
 
   async saveNewVaultSecret() {
@@ -723,11 +873,11 @@ class WarmplaneApp {
 
   // SEP-2663 Tasks & HITL Actions
   async refreshTasks() {
-    const generation = ++this.taskRefresh;
+    const generation = this.taskGate.next();
     const profile = store.getState().activeProfile ?? undefined;
     const failed = 'Could not load tasks for this profile.';
     const response = await api.listTasks(profile).catch(() => ({ ok: false, tasks: [], error: failed }));
-    if (generation === this.taskRefresh) {
+    if (this.taskGate.isCurrent(generation)) {
       store.setState({ tasks: response.tasks ?? [], taskError: response.ok ? null : apiError(response, failed) });
     }
   }
@@ -777,16 +927,18 @@ class WarmplaneApp {
       }
     }
 
-    try {
-      const res = await api.updateTask(taskId, responses, store.getState().activeProfile ?? undefined);
-      if (res.ok) {
-        await Promise.all([this.refreshTasks(), this.refreshApprovals()]);
-      } else {
-        alert(`Task update failed: ${res.error?.message || res.error || 'Unknown error'}`);
+    await this.withBusyAction(`task:${taskId}`, async () => {
+      try {
+        const res = await api.updateTask(taskId, responses, store.getState().activeProfile ?? undefined);
+        if (res.ok) {
+          await Promise.all([this.refreshTasks(), this.refreshApprovals()]);
+        } else {
+          alert(`Task update failed: ${res.error?.message || res.error || 'Unknown error'}`);
+        }
+      } catch (e: any) {
+        alert(`Error updating task: ${e.message}`);
       }
-    } catch (e: any) {
-      alert(`Error updating task: ${e.message}`);
-    }
+    });
   }
 
   private readTaskApproval(taskId: string, k: string) {
@@ -818,20 +970,21 @@ class WarmplaneApp {
     const reason = prompt('Reason for cancelling task:');
     if (reason === null) return;
 
-    try {
-      const res = await api.cancelTask(taskId, reason || undefined, store.getState().activeProfile ?? undefined);
-      if (res.ok) {
-        await this.refreshTasks();
-      } else {
-        alert(`Task cancellation failed: ${res.error?.message || res.error || 'Unknown error'}`);
+    await this.withBusyAction(`task:${taskId}`, async () => {
+      try {
+        const res = await api.cancelTask(taskId, reason || undefined, store.getState().activeProfile ?? undefined);
+        if (res.ok) {
+          await this.refreshTasks();
+        } else {
+          alert(`Task cancellation failed: ${res.error?.message || res.error || 'Unknown error'}`);
+        }
+      } catch (e: any) {
+        alert(`Error cancelling task: ${e.message}`);
       }
-    } catch (e: any) {
-      alert(`Error cancelling task: ${e.message}`);
-    }
+    });
   }
 
   async openTaskInspectorModal(taskId: string) {
-    this.closeModals();
     const modal = document.getElementById('modal-task-inspector');
     if (!modal) return;
 
@@ -847,16 +1000,22 @@ class WarmplaneApp {
         </div>
       `;
     }
-    modal.classList.add('active');
+    if (footerEl) footerEl.innerHTML = '';
+
+    const token = this.modalGate.next();
+    store.setState({ activeModal: { kind: 'task-inspector', taskId, state: asyncLoading() } });
 
     try {
       const res = await api.getTask(taskId, store.getState().activeProfile ?? undefined);
+      if (!this.modalGate.isCurrent(token)) return;
       if (!res.ok || !res.task) {
+        const errorMessage = res.error?.message || 'Task not found in runtime registry';
+        store.setState({ activeModal: { kind: 'task-inspector', taskId, state: asyncError(errorMessage) } });
         if (bodyEl) {
           bodyEl.innerHTML = `
             <div style="background: rgba(248, 113, 113, 0.12); border: 1px solid rgba(248, 113, 113, 0.3); border-radius: var(--radius-sm); padding: 16px; color: var(--red-400);">
               <div style="font-weight: 700; margin-bottom: 6px;">Failed to load task snapshot</div>
-              <div style="font-family: var(--ff-mono); font-size: 11.5px;">${escapeHtml(res.error?.message || 'Task not found in runtime registry')}</div>
+              <div style="font-family: var(--ff-mono); font-size: 11.5px;">${escapeHtml(errorMessage)}</div>
             </div>
           `;
         }
@@ -864,6 +1023,7 @@ class WarmplaneApp {
       }
 
       const t = res.task;
+      store.setState({ activeModal: { kind: 'task-inspector', taskId, state: asyncReady(t) } });
       const progressPercent = t.progress !== undefined ? Math.round(t.progress * 100) : (t.status === 'completed' ? 100 : t.status === 'working' ? 50 : 0);
       const now = Math.floor(Date.now() / 1000);
       const ttlLeft = t.expiresAtEpochSecs ? Math.max(0, t.expiresAtEpochSecs - now) : (t.ttlSeconds || 300);
@@ -933,7 +1093,7 @@ class WarmplaneApp {
           ${hasError ? `
             <div style="background: rgba(248, 113, 113, 0.1); border: 1px solid rgba(248, 113, 113, 0.3); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
               <div style="font-size: 11px; font-weight: 700; color: var(--red-400); text-transform: uppercase; margin-bottom: 6px;">
-                ⚠️ Failure / Cancellation Trace
+                Failure / Cancellation Trace
               </div>
               <pre style="font-family: var(--ff-mono); font-size: 11.5px; color: var(--red-300); white-space: pre-wrap; word-break: break-word; margin: 0;">${escapeHtml(typeof t.error === 'string' ? t.error : JSON.stringify(t.error, null, 2))}</pre>
             </div>
@@ -943,7 +1103,7 @@ class WarmplaneApp {
           ${hasInputReqs ? `
             <div style="margin-bottom: 14px;">
               <div style="font-size: 11px; font-weight: 700; color: var(--amber-400); text-transform: uppercase; margin-bottom: 6px;">
-                ⚡ Pending Input Requests (MRTR / HITL)
+                Pending Input Requests
               </div>
               <pre style="background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; font-family: var(--ff-mono); font-size: 11.5px; color: var(--amber-300); white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow-y: auto; margin: 0;">${escapeHtml(JSON.stringify(t.inputRequests, null, 2))}</pre>
             </div>
@@ -952,7 +1112,7 @@ class WarmplaneApp {
           <!-- Result Payload -->
           <div style="margin-bottom: 8px;">
             <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; margin-bottom: 6px;">
-              ${hasResult ? '📦 Output Result Payload' : 'State Details'}
+              ${hasResult ? 'Output Result Payload' : 'State Details'}
             </div>
             <pre style="background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; font-family: var(--ff-mono); font-size: 11.5px; color: var(--text-main); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; margin: 0;">${escapeHtml(hasResult ? JSON.stringify(t.result, null, 2) : (t.status === 'working' ? 'Task execution is currently in-flight in background worker pool.' : 'No output payload recorded.'))}</pre>
           </div>
@@ -972,7 +1132,7 @@ class WarmplaneApp {
           </div>
           <div style="display: flex; gap: 8px;">
             <button class="btn btn-ghost" style="font-size: 11.5px;" onclick="navigator.clipboard.writeText('${escapeHtml(t.taskId)}'); alert('Task ID copied to clipboard');">
-              📋 Copy Task ID
+              Copy Task ID
             </button>
             <button class="btn btn-ghost" style="font-size: 11.5px;" onclick="window.app.closeModals()">
               Close
@@ -981,6 +1141,8 @@ class WarmplaneApp {
         `;
       }
     } catch (e: any) {
+      if (!this.modalGate.isCurrent(token)) return;
+      store.setState({ activeModal: { kind: 'task-inspector', taskId, state: asyncError(e.message) } });
       if (bodyEl) {
         bodyEl.innerHTML = `
           <div style="color: var(--red-400); font-family: var(--ff-mono); font-size: 11.5px;">
@@ -1004,25 +1166,29 @@ class WarmplaneApp {
       }
     }
 
-    const res = await api.approveTicket(id, modifiedArgs);
-    if (res.ok) {
-      await this.refreshApprovals();
-      await this.refreshTasks();
-    } else {
-      alert(`Approval failed: ${res.error?.message || 'Unknown error'}`);
-    }
+    await this.withBusyAction(`approval:${id}`, async () => {
+      const res = await api.approveTicket(id, modifiedArgs);
+      if (res.ok) {
+        await this.refreshApprovals();
+        await this.refreshTasks();
+      } else {
+        alert(`Approval failed: ${res.error?.message || 'Unknown error'}`);
+      }
+    });
   }
 
   async promptReject(id: string) {
     const reason = prompt('Reason for rejection (will be returned to the calling agent):');
     if (reason === null) return;
-    const res = await api.rejectTicket(id, reason);
-    if (res.ok) {
-      await this.refreshApprovals();
-      await this.refreshTasks();
-    } else {
-      alert(`Rejection failed: ${res.error?.message || 'Unknown error'}`);
-    }
+    await this.withBusyAction(`approval:${id}`, async () => {
+      const res = await api.rejectTicket(id, reason);
+      if (res.ok) {
+        await this.refreshApprovals();
+        await this.refreshTasks();
+      } else {
+        alert(`Rejection failed: ${res.error?.message || 'Unknown error'}`);
+      }
+    });
   }
 
   // Action Handlers
@@ -1061,11 +1227,13 @@ class WarmplaneApp {
 
   filterResources(query: string) {
     const state = store.getState();
+    state.playgroundFilters = { ...state.playgroundFilters, resources: query };
     this.filterCatalog(query, state.resources || [], 'uri', 'pg-res-list', items => renderResourceList(items, state.selectedResourceId, `No resources match "${query}"`));
   }
 
   filterPrompts(query: string) {
     const state = store.getState();
+    state.playgroundFilters = { ...state.playgroundFilters, prompts: query };
     this.filterCatalog(query, state.prompts || [], 'description', 'pg-prompt-list', items => renderPromptList(items, state.selectedPromptId, `No prompts match "${query}"`));
   }
 
@@ -1219,8 +1387,10 @@ class WarmplaneApp {
   }
 
   filterCapabilities(query: string) {
+    const state = store.getState();
+    state.playgroundFilters = { ...state.playgroundFilters, tools: query };
     const q = query.toLowerCase().trim();
-    const allCaps = store.getState().capabilities;
+    const allCaps = state.capabilities;
     const filtered = allCaps.filter(c => 
       c.id.toLowerCase().includes(q) ||
       (c.summary && c.summary.toLowerCase().includes(q)) ||
@@ -1250,6 +1420,7 @@ class WarmplaneApp {
 
   async executePlaygroundTool() {
     const state = store.getState();
+    if (state.toolExecution.status === 'running') return;
     const capId = state.selectedCapabilityId || (state.capabilities[0] ? state.capabilities[0].id : null);
     if (!capId) return;
 
@@ -1278,7 +1449,7 @@ class WarmplaneApp {
     }
 
     const opReqId = `op-${Date.now()}`;
-    store.setState({ isExecuting: true, activeRequestId: opReqId });
+    store.setState({ toolExecution: { status: 'running', requestId: opReqId, result: state.toolExecution.result } });
 
     const prof = state.activeProfile || undefined;
     const isAsync = state.playgroundAsyncTask || false;
@@ -1295,12 +1466,13 @@ class WarmplaneApp {
       }, prof);
 
       store.setState({
-        isExecuting: false,
-        activeRequestId: null,
-        executionResult: {
-          status: res.status,
-          durationMs: res.durationMs,
-          data: res.data
+        toolExecution: {
+          status: 'idle',
+          result: {
+            status: res.status,
+            durationMs: res.durationMs,
+            data: res.data
+          }
         }
       });
 
@@ -1317,20 +1489,21 @@ class WarmplaneApp {
       });
     } catch (e: any) {
       store.setState({
-        isExecuting: false,
-        activeRequestId: null,
-        executionResult: {
-          status: 500,
-          durationMs: 0,
-          data: { error: e.toString() }
+        toolExecution: {
+          status: 'idle',
+          result: {
+            status: 500,
+            durationMs: 0,
+            data: { error: e.toString() }
+          }
         }
       });
     }
   }
 
   async cancelActiveOperation() {
-    const state = store.getState();
-    const reqId = state.activeRequestId;
+    const exec = store.getState().toolExecution;
+    const reqId = exec.status === 'running' ? exec.requestId : undefined;
     if (reqId) {
       try {
         await api.cancelOperation(reqId);
@@ -1339,16 +1512,17 @@ class WarmplaneApp {
       }
     }
     store.setState({
-      isExecuting: false,
-      activeRequestId: null,
-      executionResult: {
-        status: 499,
-        durationMs: 0,
-        data: {
-          ok: false,
-          error: {
-            code: 'CANCELLED',
-            message: 'Operation cancelled by operator'
+      toolExecution: {
+        status: 'idle',
+        result: {
+          status: 499,
+          durationMs: 0,
+          data: {
+            ok: false,
+            error: {
+              code: 'CANCELLED',
+              message: 'Operation cancelled by operator'
+            }
           }
         }
       }
@@ -1365,13 +1539,14 @@ class WarmplaneApp {
         { id: 'step_1', capability_id: defaultCap, argsJson: '{}', continue_on_error: false },
         { id: 'step_2', capability_id: '', argsJson: '{}', continue_on_error: true }
       ];
-      store.setState({ batchSteps: steps });
+      store.setState({ batchSteps: steps, activeModal: { kind: 'batch-pipeline' } });
+      return;
     }
-    store.setState({ isBatchModalOpen: true });
+    this.openModal({ kind: 'batch-pipeline' });
   }
 
   closeBatchModal() {
-    store.setState({ isBatchModalOpen: false });
+    this.closeModals();
   }
 
   addBatchStep() {
@@ -1472,37 +1647,48 @@ class WarmplaneApp {
       });
     }
 
-    store.setState({ isBatchModalOpen: false });
+    if (state.toolExecution.status === 'running') return;
+    this.closeModals();
+    store.setState({ toolExecution: { status: 'running', result: state.toolExecution.result } });
 
     const prof = state.activeProfile || undefined;
     try {
       const res = await api.batchCallCapabilities(formattedSteps, prof);
       store.setState({
-        executionResult: {
-          status: res.status,
-          durationMs: res.durationMs,
-          data: res.data
+        toolExecution: {
+          status: 'idle',
+          result: {
+            status: res.status,
+            durationMs: res.durationMs,
+            data: res.data
+          }
         }
       });
       store.addEventLog('POST', `/v1/tools/batch_call (${steps.length} steps)`, res.status === 200 ? '200 OK' : `HTTP ${res.status}`, `${res.durationMs.toFixed(1)}ms`);
     } catch (e: any) {
       store.setState({
-        executionResult: {
-          status: 500,
-          durationMs: 0,
-          data: { error: e.toString() }
+        toolExecution: {
+          status: 'idle',
+          result: {
+            status: 500,
+            durationMs: 0,
+            data: { error: e.toString() }
+          }
         }
       });
     }
   }
 
-  private async executeCatalogRequest(key: 'resourceReadResult' | 'promptGetResult', path: string, request: () => Promise<{ status: number; durationMs: number; data: any }>) {
+  private async executeCatalogRequest(key: 'resourceExecution' | 'promptExecution', path: string, request: () => Promise<{ status: number; durationMs: number; data: any }>) {
+    const current = store.getState()[key];
+    if (current.status === 'running') return;
+    store.setState({ [key]: { status: 'running', result: current.result } });
     try {
       const res = await request();
-      store.setState({ [key]: res });
+      store.setState({ [key]: { status: 'idle', result: res } });
       store.addEventLog('POST', path, res.status === 200 ? '200 OK' : `HTTP ${res.status}`, `${res.durationMs.toFixed(1)}ms`);
     } catch (error: any) {
-      store.setState({ [key]: { status: 500, durationMs: 0, data: { error: error.toString() } } });
+      store.setState({ [key]: { status: 'idle', result: { status: 500, durationMs: 0, data: { error: error.toString() } } } });
     }
   }
 
@@ -1521,7 +1707,7 @@ class WarmplaneApp {
     if (bytes && !isNaN(Number(bytes))) reqPayload['_truncate_bytes'] = Number(bytes);
 
     const prof = state.activeProfile || undefined;
-    await this.executeCatalogRequest('resourceReadResult', `/v1/resources/read → ${resId}`, () => api.readResource({
+    await this.executeCatalogRequest('resourceExecution', `/v1/resources/read → ${resId}`, () => api.readResource({
         resource_id: resId,
         input_responses: reqPayload
       }, prof));
@@ -1543,7 +1729,7 @@ class WarmplaneApp {
     });
 
     const prof = state.activeProfile || undefined;
-    await this.executeCatalogRequest('promptGetResult', `/v1/prompts/get → ${promptId}`, () => api.getPrompt({
+    await this.executeCatalogRequest('promptExecution', `/v1/prompts/get → ${promptId}`, () => api.getPrompt({
         prompt_id: promptId,
         arguments: args
       }, prof));
@@ -1595,25 +1781,31 @@ class WarmplaneApp {
     mutate: (rules: string[]) => string[],
     adding: boolean,
   ) {
-    const state = store.getState();
-    const profileName = state.activeProfile;
-    const profile = profileName ? state.config.profiles?.[profileName] : undefined;
-    const current = (profile ? profile.policy : state.config.policy) || {};
-    const rules = {
-      allow: [...(current.allow || [])], deny: [...(current.deny || [])],
-      redact: [...(current.redact_keys || current.redactKeys || [])],
-      requireApproval: [...(current.require_approval || current.requireApproval || [])],
-    };
-    rules[type] = mutate(rules[type]);
-    const policy = { ...current, allow: rules.allow, deny: rules.deny, redactKeys: rules.redact, requireApproval: rules.requireApproval };
-    const result = profile && profileName
-      ? await api.upsertProfile(profileName, profile.servers, profile.description, policy)
-      : await api.savePolicy({ ...policy, redact_keys: rules.redact, require_approval: rules.requireApproval });
-    if (!result.ok) {
-      const operation = adding ? (profile ? 'save profile policy rule' : 'save policy rule') : (profile ? 'update profile policy' : 'update policy');
-      alert(`Failed to ${operation}: ${result.error || 'Unknown error'}`);
+    if (this.mutatingPolicy) return;
+    this.mutatingPolicy = true;
+    try {
+      const state = store.getState();
+      const profileName = state.activeProfile;
+      const profile = profileName ? state.config.profiles?.[profileName] : undefined;
+      const current = (profile ? profile.policy : state.config.policy) || {};
+      const rules = {
+        allow: [...(current.allow || [])], deny: [...(current.deny || [])],
+        redact: [...(current.redact_keys || current.redactKeys || [])],
+        requireApproval: [...(current.require_approval || current.requireApproval || [])],
+      };
+      rules[type] = mutate(rules[type]);
+      const policy = { ...current, allow: rules.allow, deny: rules.deny, redactKeys: rules.redact, requireApproval: rules.requireApproval };
+      const result = profile && profileName
+        ? await api.upsertProfile(profileName, profile.servers, profile.description, policy)
+        : await api.savePolicy({ ...policy, redact_keys: rules.redact, require_approval: rules.requireApproval });
+      if (!result.ok) {
+        const operation = adding ? (profile ? 'save profile policy rule' : 'save policy rule') : (profile ? 'update profile policy' : 'update policy');
+        alert(`Failed to ${operation}: ${result.error || 'Unknown error'}`);
+      }
+      await this.refreshData();
+    } finally {
+      this.mutatingPolicy = false;
     }
-    await this.refreshData();
   }
 
   private renderPolicyView(main: HTMLElement) {
@@ -1651,13 +1843,13 @@ class WarmplaneApp {
     const status = form.querySelector<HTMLElement>('[role=status]')!;
     const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     const data = new FormData(form);
-    const identity = this.configIdentity;
+    const identity = this.configGate.current();
     this.savingTrustPolicy = true;
     submit.disabled = true;
     status.textContent = 'Saving…';
     try {
       const config = await api.getConfig();
-      if (identity !== this.configIdentity) return;
+      if (!this.configGate.isCurrent(identity)) return;
       if (!config.ok) throw new Error(apiError(config, 'Configuration could not be loaded.'));
       const policy = update(config.config.policy ?? {}, data, config.config.rbac?.enabled === true);
       const result = await api.savePolicy(policy);
@@ -1675,11 +1867,17 @@ class WarmplaneApp {
   }
 
   async testWebhook() {
+    if (this.testingWebhook) return;
     const status = document.querySelector<HTMLElement>('#chatops-settings-form [role=status]');
     if (!status) return;
+    this.testingWebhook = true;
     status.textContent = 'Sending a test event to the saved destination…';
-    const result = await api.testWebhook().catch(() => ({ ok: false, error: 'Could not reach Warmplane.' }));
-    status.textContent = result.ok ? 'Test event sent.' : apiError(result, 'Test event could not be sent.');
+    try {
+      const result = await api.testWebhook().catch(() => ({ ok: false, error: 'Could not reach Warmplane.' }));
+      status.textContent = result.ok ? 'Test event sent.' : apiError(result, 'Test event could not be sent.');
+    } finally {
+      this.testingWebhook = false;
+    }
   }
 
   testPolicySandbox(id: string) {
@@ -1775,7 +1973,6 @@ class WarmplaneApp {
   }
 
   openServerDiagnosticsModal(name: string) {
-    this.closeModals();
     const state = store.getState();
     const serverCfg = state.config.mcpServers?.[name];
     const statusInfo = state.serverStatuses?.[name];
@@ -1821,7 +2018,7 @@ class WarmplaneApp {
               <div style="display: flex; align-items: center; gap: 8px;">
                 ${statusBadge}
                 ${!isSet ? `
-                  <button class="btn btn-primary" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.quickVaultEnv('${escapeHtml(name)}', '${escapeHtml(f.key)}')">➕ Configure in Keychain</button>
+                  <button class="btn btn-primary" style="padding: 2px 8px; font-size: 10.5px;" onclick="window.app.quickVaultEnv('${escapeHtml(name)}', '${escapeHtml(f.key)}')">Configure in Keychain</button>
                 ` : ''}
               </div>
             </div>
@@ -1842,8 +2039,8 @@ class WarmplaneApp {
         envSectionHtml = `
           <div style="background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
             <div style="font-size: 11px; font-weight: 700; color: ${missingRequired.length > 0 ? 'var(--amber-400)' : 'var(--text-main)'}; text-transform: uppercase; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
-              <span>🔑 Environment Variables &amp; Secrets</span>
-              ${missingRequired.length > 0 ? `<span style="color: var(--red-400); font-size: 10.5px;">⚠️ ${missingRequired.length} required key(s) missing</span>` : ''}
+              <span>Environment Variables &amp; Secrets</span>
+              ${missingRequired.length > 0 ? `<span style="color: var(--red-400); font-size: 10.5px;">${missingRequired.length} required key(s) missing</span>` : ''}
             </div>
             ${envItemsHtml}
             ${extraEnvHtml}
@@ -1856,12 +2053,12 @@ class WarmplaneApp {
           <span style="width: 10px; height: 10px; border-radius: 50%; background: ${statusColor};"></span>
           <span style="font-weight: 700; font-size: 14px; color: var(--text-main);">Current Status: <span style="color: ${statusColor}; text-transform: uppercase;">${escapeHtml(statusInfo?.status || 'unknown')}</span></span>
           ${connection.protocolBadge}
-          ${missingRequired.length > 0 ? `<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);">⚠️ Missing Required Keys</span>` : ''}
+          ${missingRequired.length > 0 ? `<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);">Missing Required Keys</span>` : ''}
         </div>
 
         <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
           <div style="font-size: 11px; font-weight: 700; color: var(--amber-400); text-transform: uppercase; margin-bottom: 6px;">
-            ⚠️ Diagnostic Details / Failure Root Cause
+            Diagnostic Details / Failure Root Cause
           </div>
           <pre style="font-family: var(--ff-mono); font-size: 11.5px; color: ${isDegraded ? 'var(--red-300)' : 'var(--text-dim)'}; white-space: pre-wrap; word-break: break-word; margin: 0;">${escapeHtml(errorMsg)}</pre>
         </div>
@@ -1891,22 +2088,20 @@ class WarmplaneApp {
         </div>
 
         <div style="display: flex; justify-content: flex-end; gap: 8px;">
-          <button class="btn btn-primary" onclick="window.app.restartServer('${escapeHtml(name)}'); window.app.closeModals();">⚡ Restart &amp; Probe Now</button>
+          <button class="btn btn-primary" onclick="window.app.restartServer('${escapeHtml(name)}'); window.app.closeModals();">Restart &amp; Probe Now</button>
           <button class="btn btn-ghost" onclick="window.app.closeModals()">Close</button>
         </div>
       `;
     }
 
-    modal.classList.add('active');
+    this.openModal({ kind: 'server-diagnostics', serverName: name });
   }
 
   openAddServerModal() {
-    this.closeModals();
     this.populateServerModal();
   }
 
   openEditServerModal(serverName: string) {
-    this.closeModals();
     const state = store.getState();
     const serverCfg = state.config.mcpServers?.[serverName];
     if (!serverCfg) {
@@ -1943,7 +2138,7 @@ class WarmplaneApp {
     const urlGroup = document.getElementById('modal-group-url');
     if (cmdGroup) cmdGroup.style.display = stdio ? 'block' : 'none';
     if (urlGroup) urlGroup.style.display = stdio ? 'none' : 'block';
-    document.getElementById('modal-add-server')?.classList.add('active');
+    this.openModal(editing ? { kind: 'server-editor', mode: 'edit', serverName } : { kind: 'server-editor', mode: 'create' });
   }
 
   async submitAddServer() {
@@ -1956,11 +2151,11 @@ class WarmplaneApp {
     }
 
     const state = store.getState();
-    if (!state.configReady) {
+    if (!isAsyncReady(state.configState)) {
       alert('Load the current configuration through Trust access before saving a server.');
       return;
     }
-    const editing = nameInput.disabled;
+    const editing = state.activeModal.kind === 'server-editor' && state.activeModal.mode === 'edit';
     if (!editing && state.config.mcpServers?.[name]) {
       if (confirm(`Server '${name}' already exists. Open its settings?`)) this.openEditServerModal(name);
       return;
@@ -2006,14 +2201,14 @@ class WarmplaneApp {
   // Template Catalog Actions
   // ==========================================
   openTemplateCatalog() {
-    this.closeModals();
-    const modal = document.getElementById('modal-templates');
-    if (modal) modal.classList.add('active');
+    const searchInput = document.getElementById('tmpl-search-input') as HTMLInputElement | null;
+    if (searchInput) searchInput.value = '';
+    this.openModal({ kind: 'templates', category: 'all', filter: '' });
+    this.syncTemplateCategoryButtons('all');
     this.renderTemplateGrid();
   }
 
-  setTemplateCategory(cat: string) {
-    this.activeTemplateCategory = cat;
+  private syncTemplateCategoryButtons(cat: string) {
     document.querySelectorAll('.tmpl-cat-btn').forEach(btn => {
       if (btn.getAttribute('data-category') === cat) {
         btn.classList.add('active');
@@ -2025,11 +2220,20 @@ class WarmplaneApp {
         (btn as HTMLElement).style.color = 'var(--text-main)';
       }
     });
+  }
+
+  setTemplateCategory(cat: string) {
+    const modal = store.getState().activeModal;
+    const filter = modal.kind === 'templates' ? modal.filter : '';
+    store.setState({ activeModal: { kind: 'templates', category: cat, filter } });
+    this.syncTemplateCategoryButtons(cat);
     this.renderTemplateGrid();
   }
 
   filterTemplates(query: string) {
-    this.activeTemplateFilter = query.toLowerCase().trim();
+    const modal = store.getState().activeModal;
+    const category = modal.kind === 'templates' ? modal.category : 'all';
+    store.setState({ activeModal: { kind: 'templates', category, filter: query.toLowerCase().trim() } });
     this.renderTemplateGrid();
   }
 
@@ -2037,14 +2241,18 @@ class WarmplaneApp {
     const gridEl = document.getElementById('tmpl-grid');
     if (!gridEl) return;
 
+    const modal = store.getState().activeModal;
+    const activeCategory = modal.kind === 'templates' ? modal.category : 'all';
+    const activeFilter = modal.kind === 'templates' ? modal.filter : '';
+
     const filtered = SERVER_TEMPLATES.filter(t => {
-      const matchesCat = this.activeTemplateCategory === 'all' || t.category === this.activeTemplateCategory;
-      const matchesFilter = !this.activeTemplateFilter ||
-        t.name.toLowerCase().includes(this.activeTemplateFilter) ||
-        t.id.toLowerCase().includes(this.activeTemplateFilter) ||
-        t.description.toLowerCase().includes(this.activeTemplateFilter) ||
-        t.command.toLowerCase().includes(this.activeTemplateFilter) ||
-        t.envFields.some(e => e.key.toLowerCase().includes(this.activeTemplateFilter));
+      const matchesCat = activeCategory === 'all' || t.category === activeCategory;
+      const matchesFilter = !activeFilter ||
+        t.name.toLowerCase().includes(activeFilter) ||
+        t.id.toLowerCase().includes(activeFilter) ||
+        t.description.toLowerCase().includes(activeFilter) ||
+        t.command.toLowerCase().includes(activeFilter) ||
+        t.envFields.some(e => e.key.toLowerCase().includes(activeFilter));
       return matchesCat && matchesFilter;
     });
 
@@ -2082,7 +2290,7 @@ class WarmplaneApp {
             </div>
             ${t.envFields.length > 0 ? `
               <div style="font-size: 10.5px; color: var(--amber-400); margin-top: 6px; display: flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                <span>⚡ Needs:</span>
+                <span>Needs:</span>
                 <code style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${t.envFields.map(e => escapeHtml(e.key)).join(', ')}</code>
               </div>
             ` : ''}
@@ -2090,7 +2298,7 @@ class WarmplaneApp {
 
           <div style="display: flex; justify-content: flex-end; margin-top: 12px; gap: 6px;">
             <button class="btn btn-primary" style="font-size: 11.5px; padding: 4px 10px;" onclick="window.app.selectTemplate('${escapeHtml(t.id)}')">
-              ${isAlreadyConfigured ? 'Configure Another' : '✨ 1-Click Setup'}
+              ${isAlreadyConfigured ? 'Configure Another' : 'Setup'}
             </button>
           </div>
         </div>
@@ -2101,11 +2309,6 @@ class WarmplaneApp {
   selectTemplate(templateId: string) {
     const tmpl = SERVER_TEMPLATES.find(t => t.id === templateId);
     if (!tmpl) return;
-    this.selectedTemplate = tmpl;
-
-    this.closeModals();
-    const modal = document.getElementById('modal-configure-template');
-    if (modal) modal.classList.add('active');
 
     const titleEl = document.getElementById('cfg-tmpl-title');
     const descEl = document.getElementById('cfg-tmpl-desc');
@@ -2156,7 +2359,7 @@ class WarmplaneApp {
         ${envHtml}
         <details style="margin-top: 14px; background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px;">
           <summary style="font-size: 11.5px; font-weight: 600; color: var(--amber-400); cursor: pointer;">
-            🛡️ Fault Tolerance &amp; Process Supervision (Optional)
+            Fault Tolerance &amp; Process Supervision (Optional)
           </summary>
           <div style="margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
             <div>
@@ -2182,11 +2385,14 @@ class WarmplaneApp {
         </details>
       `;
     }
+    this.openModal({ kind: 'configure-template', templateId });
   }
 
   async submitTemplateServer() {
-    if (!this.selectedTemplate) return;
-    const tmpl = this.selectedTemplate;
+    const modal = store.getState().activeModal;
+    if (modal.kind !== 'configure-template') return;
+    const tmpl = SERVER_TEMPLATES.find(t => t.id === modal.templateId);
+    if (!tmpl) return;
     const serverId = (document.getElementById('cfg-srv-id') as HTMLInputElement)?.value.trim();
     const argsStr = (document.getElementById('cfg-srv-args') as HTMLInputElement)?.value.trim();
 
@@ -2257,23 +2463,25 @@ class WarmplaneApp {
 
   // Ecosystem Actions
   async openImportModal() {
-    this.closeModals();
-    const modal = document.getElementById('modal-import');
-    if (modal) modal.classList.add('active');
     const container = document.getElementById('modal-eco-list');
     if (!container) return;
 
     container.innerHTML = '<div style="color: var(--text-dim); padding: 12px; text-align: center;">Scanning IDE configs...</div>';
+    const token = this.modalGate.next();
+    store.setState({ activeModal: { kind: 'import-ecosystem', state: asyncLoading(), importing: false } });
 
     try {
       const res = await api.getEcosystemSources();
-      if (res.sources && res.sources.length > 0) {
-        container.innerHTML = res.sources.map(s => `
+      if (!this.modalGate.isCurrent(token)) return;
+      const sources = res.sources || [];
+      store.setState({ activeModal: { kind: 'import-ecosystem', state: asyncReady(sources), importing: false } });
+      if (sources.length > 0) {
+        container.innerHTML = sources.map(s => `
           <label style="display: flex; align-items: center; gap: 10px; background: var(--surface); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border); cursor: pointer;">
-            <input type="checkbox" class="eco-checkbox" value="${s.path}" checked>
+            <input type="checkbox" class="eco-checkbox" value="${escapeHtml(s.path)}" checked>
             <div>
-              <div style="font-weight: 600; color: var(--text-main);">${s.name}</div>
-              <div style="font-size: 11px; color: var(--text-dim);">${s.server_count} servers (${s.servers.join(', ')})</div>
+              <div style="font-weight: 600; color: var(--text-main);">${escapeHtml(s.name)}</div>
+              <div style="font-size: 11px; color: var(--text-dim);">${s.server_count} servers (${escapeHtml(s.servers.join(', '))})</div>
             </div>
           </label>
         `).join('');
@@ -2281,23 +2489,34 @@ class WarmplaneApp {
         container.innerHTML = '<div style="color: var(--text-dim); padding: 12px; text-align: center;">No external MCP configuration files found on this system.</div>';
       }
     } catch {
+      if (!this.modalGate.isCurrent(token)) return;
+      store.setState({ activeModal: { kind: 'import-ecosystem', state: asyncError('Failed to scan ecosystem sources.'), importing: false } });
       container.innerHTML = '<div style="color: var(--red-400); padding: 12px; text-align: center;">Failed to scan ecosystem sources.</div>';
     }
   }
 
   async submitImport() {
+    const modal = store.getState().activeModal;
+    if (modal.kind !== 'import-ecosystem' || modal.importing) return;
     const checkboxes = document.querySelectorAll('.eco-checkbox:checked') as NodeListOf<HTMLInputElement>;
     if (checkboxes.length === 0) {
       alert('No sources selected');
       return;
     }
 
-    for (const cb of Array.from(checkboxes)) {
-      await api.importConfig(cb.value, false);
+    store.setState({ activeModal: { ...modal, importing: true } });
+    try {
+      for (const cb of Array.from(checkboxes)) {
+        await api.importConfig(cb.value, false);
+      }
+      this.closeModals();
+      await this.refreshData();
+    } finally {
+      const current = store.getState().activeModal;
+      if (current.kind === 'import-ecosystem' && current.importing) {
+        store.setState({ activeModal: { ...current, importing: false } });
+      }
     }
-
-    this.closeModals();
-    await this.refreshData();
   }
 
   // Client Actions
@@ -2310,7 +2529,12 @@ class WarmplaneApp {
   }
 
   setClientSearchQuery(query: string) {
-    store.setState({ clientSearchQuery: query });
+    const state = store.getState();
+    state.clientSearchQuery = query;
+    const overviewGrid = document.getElementById('overview-clients-grid');
+    if (overviewGrid) overviewGrid.innerHTML = renderOverviewClientPills(state);
+    const serversList = document.getElementById('servers-clients-list');
+    if (serversList) serversList.innerHTML = renderServerClientRows(state);
   }
 
   async attachClient(clientId: string, explicitProfile?: string) {
@@ -2327,8 +2551,6 @@ class WarmplaneApp {
   }
 
   openClientAttachModal(clientId: string, profile?: string) {
-    this.closeModals();
-    this.pendingClientId = clientId;
     const cfg = store.getState().config;
     const httpCfg = cfg.mcpHttpServer;
     const defaultHttpUrl = httpCfg
@@ -2348,12 +2570,16 @@ class WarmplaneApp {
       profileSelect.value = profile || '';
       if (profileWrap) profileWrap.style.display = profiles.length > 0 ? 'block' : 'none';
     }
+    this.openModal({ kind: 'client-attach', clientId, transport: 'stdio', profile });
     this.updateClientTransportForm();
-    document.getElementById('modal-client-attach')?.classList.add('active');
   }
 
   updateClientTransportForm() {
-    const transport = (document.getElementById('modal-client-transport') as HTMLSelectElement | null)?.value || 'stdio';
+    const transport = ((document.getElementById('modal-client-transport') as HTMLSelectElement | null)?.value || 'stdio') as 'stdio' | 'http';
+    const modal = store.getState().activeModal;
+    if (modal.kind === 'client-attach' && modal.transport !== transport) {
+      store.setState({ activeModal: { ...modal, transport } });
+    }
     const http = transport === 'http';
     const group = document.getElementById('modal-client-http-group');
     const status = document.getElementById('modal-client-http-status');
@@ -2366,8 +2592,9 @@ class WarmplaneApp {
   }
 
   async submitClientAttach() {
-    const clientId = this.pendingClientId;
-    if (!clientId) return;
+    const modal = store.getState().activeModal;
+    if (modal.kind !== 'client-attach') return;
+    const clientId = modal.clientId;
     const transport = ((document.getElementById('modal-client-transport') as HTMLSelectElement | null)?.value || 'stdio') as 'stdio' | 'http';
     const profile = (document.getElementById('modal-client-profile') as HTMLSelectElement | null)?.value || undefined;
     const httpUrl = (document.getElementById('modal-client-url') as HTMLInputElement | null)?.value.trim() || undefined;
@@ -2383,7 +2610,6 @@ class WarmplaneApp {
     if (!res.ok) {
       alert(`Failed to attach client: ${res.error || res.message || 'Unknown error'}`);
     } else {
-      this.pendingClientId = null;
       this.closeModals();
       await this.refreshData();
     }
@@ -2401,8 +2627,46 @@ class WarmplaneApp {
 
   private aliasStudio?: HTMLDivElement;
   private aliasListMarkup = '';
-  private aliasSaving = false;
+  private aliasForm: AliasFormState = {
+    mode: { kind: 'create' },
+    aliasKind: 'tool',
+    reversibilityClass: '',
+    saving: false,
+    error: '',
+  };
   private aliasTests = new Map<string, AliasTestStatus>();
+
+  private syncAliasFormChrome() {
+    const form = this.aliasStudio?.querySelector<HTMLFormElement>('#alias-form');
+    if (!form) return;
+    const titleEl = form.querySelector<HTMLElement>('#alias-form-title');
+    const saveBtn = form.querySelector<HTMLButtonElement>('#alias-save-btn');
+    const ptContainer = form.querySelector<HTMLElement>('#alias-passthrough-container');
+    const reversibilityEditor = form.querySelector<HTMLElement>('#reversibility-editor');
+    const errorEl = form.querySelector<HTMLElement>('#alias-form-error');
+
+    if (titleEl) {
+      titleEl.textContent = this.aliasForm.mode.kind === 'edit'
+        ? `Edit alias ${this.aliasForm.mode.name}`
+        : 'Create New Alias';
+    }
+    if (saveBtn) {
+      saveBtn.textContent = this.aliasForm.saving
+        ? 'Saving…'
+        : this.aliasForm.mode.kind === 'edit' ? 'Update' : 'Save';
+    }
+    form.inert = this.aliasForm.saving;
+    if (this.aliasForm.saving) form.setAttribute('aria-busy', 'true');
+    else form.removeAttribute('aria-busy');
+
+    const isTool = this.aliasForm.aliasKind === 'tool';
+    if (ptContainer) ptContainer.style.display = isTool ? 'flex' : 'none';
+    if (reversibilityEditor) reversibilityEditor.hidden = !isTool;
+    if (errorEl) {
+      errorEl.textContent = this.aliasForm.error;
+      errorEl.hidden = !this.aliasForm.error;
+    }
+  }
 
   private renderAliasStudio(main: HTMLElement) {
     if (!this.aliasStudio) {
@@ -2458,21 +2722,21 @@ class WarmplaneApp {
     if (aliasName === undefined || (aliasKind !== 'tool' && aliasKind !== 'resource' && aliasKind !== 'prompt')) return;
     if (aliasAction === 'test') {
       void this.testSavedAlias(aliasName);
-    } else if (!this.aliasSaving && aliasAction === 'edit') {
+    } else if (!this.aliasForm.saving && aliasAction === 'edit') {
       this.startEditAlias(aliasKind, aliasName);
-    } else if (!this.aliasSaving && aliasAction === 'delete') {
+    } else if (!this.aliasForm.saving && aliasAction === 'delete') {
       void this.deleteAlias(aliasKind, aliasName);
     }
   }
 
   private async testSavedAlias(name: string) {
-    if (this.aliasTests.get(name)?.running) return;
+    if (this.aliasTests.get(name)?.status === 'running') return;
     const alias = getSavedAlias('tool', name);
     const server = typeof alias === 'object' ? alias.reversibility?.testTarget?.server : undefined;
     if (!server || !confirm(`Run the saved contract for "${name}" on test server "${server}"?`)) return;
 
     const savedAlias = JSON.stringify(alias);
-    this.aliasTests.set(name, { savedAlias, running: true, message: `Running on ${server}…` });
+    this.aliasTests.set(name, { status: 'running', savedAlias, message: `Running on ${server}…` });
     this.refreshAliasList();
     try {
       const { ok, result, error } = await api.testUndoContract(name);
@@ -2480,9 +2744,9 @@ class WarmplaneApp {
       const message = passed
         ? `Passed on ${result.test_server}. The final state matched the snapshot.`
         : `Test failed. ${error?.message || result?.error_code || 'The final state did not match the snapshot.'}`;
-      this.aliasTests.set(name, { savedAlias, running: false, message, failed: !passed });
+      this.aliasTests.set(name, { status: passed ? 'passed' : 'failed', savedAlias, message });
     } catch {
-      this.aliasTests.set(name, { savedAlias, running: false, message: 'Could not run the test. Check the connection and try again.', failed: true });
+      this.aliasTests.set(name, { status: 'failed', savedAlias, message: 'Could not run the test. Check the connection and try again.' });
     }
     this.refreshAliasList();
   }
@@ -2497,78 +2761,74 @@ class WarmplaneApp {
     const targetInput = document.getElementById('alias-target') as HTMLInputElement;
     const summaryInput = document.getElementById('alias-summary') as HTMLInputElement;
     const ptCheckbox = document.getElementById('alias-passthrough') as HTMLInputElement;
-    const ptContainer = document.getElementById('alias-passthrough-container');
-    const titleEl = document.getElementById('alias-form-title');
-    const saveBtn = document.getElementById('alias-save-btn');
 
     if (kindSelect) kindSelect.value = kind;
     if (nameInput) nameInput.value = name;
     if (targetInput) targetInput.value = typeof alias === 'string' ? alias : alias.target;
     if (summaryInput) summaryInput.value = details?.summary ?? '';
     if (ptCheckbox) ptCheckbox.checked = !!details?.passthrough;
-    if (ptContainer) ptContainer.style.display = kind === 'tool' ? 'flex' : 'none';
-    const reversibilityEditor = document.getElementById('reversibility-editor');
-    if (reversibilityEditor) reversibilityEditor.hidden = kind !== 'tool';
-    this.loadReversibilityEditor(kind === 'tool' ? details?.reversibility : undefined);
-    this.showAliasFormError('');
 
-    if (titleEl) {
-      titleEl.textContent = `Edit alias ${name}`;
-    }
-    if (saveBtn) saveBtn.textContent = 'Update';
+    this.aliasForm = {
+      ...this.aliasForm,
+      mode: { kind: 'edit', name },
+      aliasKind: kind,
+      error: '',
+    };
+    this.loadReversibilityEditor(kind === 'tool' ? details?.reversibility : undefined);
+    this.syncAliasFormChrome();
 
     nameInput?.focus();
     nameInput?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   resetAliasForm() {
-    if (this.aliasSaving) return;
+    if (this.aliasForm.saving) return;
+    const form = this.aliasStudio?.querySelector<HTMLFormElement>('#alias-form');
     const kindSelect = document.getElementById('alias-kind') as HTMLSelectElement;
     const nameInput = document.getElementById('alias-name') as HTMLInputElement;
     const targetInput = document.getElementById('alias-target') as HTMLInputElement;
     const summaryInput = document.getElementById('alias-summary') as HTMLInputElement;
     const ptCheckbox = document.getElementById('alias-passthrough') as HTMLInputElement;
-    const ptContainer = document.getElementById('alias-passthrough-container');
-    const titleEl = document.getElementById('alias-form-title');
-    const saveBtn = document.getElementById('alias-save-btn');
 
     if (kindSelect) kindSelect.value = 'tool';
     if (nameInput) nameInput.value = '';
     if (targetInput) targetInput.value = '';
     if (summaryInput) summaryInput.value = '';
     if (ptCheckbox) ptCheckbox.checked = false;
-    if (ptContainer) ptContainer.style.display = 'flex';
 
-    if (titleEl) titleEl.textContent = 'Create New Alias';
-    if (saveBtn) saveBtn.textContent = 'Save';
-    const reversibilityEditor = document.getElementById('reversibility-editor');
-    if (reversibilityEditor) reversibilityEditor.hidden = false;
+    this.aliasForm = {
+      mode: { kind: 'create' },
+      aliasKind: 'tool',
+      reversibilityClass: '',
+      saving: false,
+      error: '',
+    };
     this.loadReversibilityEditor(undefined);
     this.clearAliasFieldErrors();
     document.querySelectorAll<HTMLInputElement>('#alias-form [role="combobox"]').forEach(closeCapabilitySuggestions);
-    this.showAliasFormError('');
+    form?.dispatchEvent(new CustomEvent('alias-form-reset'));
+    this.syncAliasFormChrome();
   }
 
   updateAliasKind(kind: string) {
-    const passthrough = document.getElementById('alias-passthrough-container');
-    if (passthrough) passthrough.style.display = kind === 'tool' ? 'flex' : 'none';
-    const editor = document.getElementById('reversibility-editor');
-    if (editor) editor.hidden = kind !== 'tool';
+    const nextKind: AliasKind = kind === 'resource' || kind === 'prompt' ? kind : 'tool';
+    this.aliasForm = { ...this.aliasForm, aliasKind: nextKind };
+    this.syncAliasFormChrome();
     this.clearAliasFieldErrors(true);
   }
 
   updateReversibilityEditor() {
     const classSelect = document.getElementById('reversibility-class') as HTMLSelectElement | null;
     if (!classSelect) return;
-    const previous = classSelect.dataset.previousClass || '';
-    const current = classSelect.value;
+    const previous = this.aliasForm.reversibilityClass;
+    const current = (classSelect.value || '') as '' | ReversibilityClass;
     if (previous !== current) {
       if (previous === 'delayable' && current !== 'delayable') this.setInputValue('hold-window-secs', '');
       if (previous === 'compensable' && current !== 'compensable') this.setInputValue('daily-limit', '');
       const wasUndoClass = previous === 'reversible' || previous === 'compensable';
       const isUndoClass = current === 'reversible' || current === 'compensable';
       if (wasUndoClass && !isUndoClass) this.clearUndoContractFields();
-      classSelect.dataset.previousClass = current;
+      this.aliasForm = { ...this.aliasForm, reversibilityClass: current };
     }
 
     document.querySelectorAll<HTMLElement>('[data-reversibility-class]').forEach(section => {
@@ -2597,8 +2857,9 @@ class WarmplaneApp {
   private loadReversibilityEditor(contract?: ReversibilityConfig) {
     const classSelect = document.getElementById('reversibility-class') as HTMLSelectElement | null;
     if (!classSelect) return;
-    classSelect.value = contract?.class || '';
-    classSelect.dataset.previousClass = classSelect.value;
+    const nextClass = (contract?.class || '') as '' | ReversibilityClass;
+    classSelect.value = nextClass;
+    this.aliasForm = { ...this.aliasForm, reversibilityClass: nextClass };
     this.setInputValue('hold-window-secs', contract?.holdWindowSecs?.toString() || '');
     this.setInputValue('ttl-secs', contract?.ttlSecs?.toString() || '');
     this.setInputValue('daily-limit', contract?.dailyLimit?.toString() || '');
@@ -2648,10 +2909,8 @@ class WarmplaneApp {
   }
 
   private showAliasFormError(message: string) {
-    const error = this.aliasStudio?.querySelector<HTMLElement>('#alias-form-error');
-    if (!error) return;
-    error.textContent = message;
-    error.hidden = !message;
+    this.aliasForm = { ...this.aliasForm, error: message };
+    this.syncAliasFormChrome();
   }
 
   private updateAliasFieldError(field: HTMLElement, message?: string) {
@@ -2693,7 +2952,7 @@ class WarmplaneApp {
 
   private validateAliasField(event: Event, onlyInvalid = false) {
     const field = event.target;
-    if (this.aliasSaving || !(field instanceof HTMLElement) || !field.id || field.closest('[hidden]')) return;
+    if (this.aliasForm.saving || !(field instanceof HTMLElement) || !field.id || field.closest('[hidden]')) return;
     if (onlyInvalid && !field.hasAttribute('aria-invalid')) return;
     this.updateAliasFieldError(field, this.readAliasFields().errors.get(field.id));
   }
@@ -2801,8 +3060,8 @@ class WarmplaneApp {
 
   private async createAlias() {
     const form = document.getElementById('alias-form') as HTMLFormElement | null;
-    if (!form || this.aliasSaving) return;
-    const kind = (document.getElementById('alias-kind') as HTMLSelectElement)?.value;
+    if (!form || this.aliasForm.saving) return;
+    const kind = this.aliasForm.aliasKind;
     const name = (document.getElementById('alias-name') as HTMLInputElement)?.value.trim();
     const target = (document.getElementById('alias-target') as HTMLInputElement)?.value.trim();
     const summary = (document.getElementById('alias-summary') as HTMLInputElement)?.value.trim() || undefined;
@@ -2827,15 +3086,11 @@ class WarmplaneApp {
       if (!proceed) return;
     }
 
-    const saved = getSavedAlias(kind as AliasKind, name);
+    const saved = getSavedAlias(kind, name);
     const description = typeof saved === 'object' ? saved.description : undefined;
-    const saveButton = form.querySelector<HTMLButtonElement>('#alias-save-btn');
-    const saveLabel = saveButton?.textContent ?? 'Save';
     form.querySelectorAll<HTMLInputElement>('[role="combobox"]').forEach(closeCapabilitySuggestions);
-    this.aliasSaving = true;
-    form.inert = true;
-    form.setAttribute('aria-busy', 'true');
-    if (saveButton) saveButton.textContent = 'Saving…';
+    this.aliasForm = { ...this.aliasForm, saving: true, error: '' };
+    this.syncAliasFormChrome();
     try {
       const result = await api.updateAlias(kind, name, target, summary, description, passthrough, contract);
       if (!result.ok) {
@@ -2846,10 +3101,8 @@ class WarmplaneApp {
       this.showAliasFormError(error?.message || 'Alias configuration could not be saved.');
       return;
     } finally {
-      this.aliasSaving = false;
-      form.inert = false;
-      form.removeAttribute('aria-busy');
-      if (saveButton) saveButton.textContent = saveLabel;
+      this.aliasForm = { ...this.aliasForm, saving: false };
+      this.syncAliasFormChrome();
     }
     if (form.isConnected) this.resetAliasForm();
     else this.aliasStudio = undefined;
@@ -2912,18 +3165,16 @@ class WarmplaneApp {
 
   openAddProfileModal() {
     const titleEl = document.getElementById('modal-prof-title');
-    if (titleEl) titleEl.textContent = 'Create Server Constellation Profile';
+    if (titleEl) titleEl.textContent = 'Create Profile';
 
     const nameInput = document.getElementById('modal-prof-name') as HTMLInputElement | null;
     const descInput = document.getElementById('modal-prof-desc') as HTMLInputElement | null;
-    const modeInput = document.getElementById('modal-prof-mode') as HTMLInputElement | null;
 
     if (nameInput) {
       nameInput.value = '';
       nameInput.disabled = false;
     }
     if (descInput) descInput.value = '';
-    if (modeInput) modeInput.value = 'create';
 
     const allowInput = document.getElementById('modal-prof-allow') as HTMLInputElement | null;
     const denyInput = document.getElementById('modal-prof-deny') as HTMLInputElement | null;
@@ -2935,9 +3186,7 @@ class WarmplaneApp {
     if (redactInput) redactInput.value = '';
 
     this.renderProfileServerCheckboxes([]);
-
-    const modal = document.getElementById('modal-add-profile');
-    if (modal) modal.classList.add('active');
+    this.openModal({ kind: 'profile-editor', mode: 'create' });
   }
 
   openEditProfileModal(profileName: string) {
@@ -2950,14 +3199,12 @@ class WarmplaneApp {
 
     const nameInput = document.getElementById('modal-prof-name') as HTMLInputElement | null;
     const descInput = document.getElementById('modal-prof-desc') as HTMLInputElement | null;
-    const modeInput = document.getElementById('modal-prof-mode') as HTMLInputElement | null;
 
     if (nameInput) {
       nameInput.value = profileName;
       nameInput.disabled = true;
     }
     if (descInput) descInput.value = prof.description || '';
-    if (modeInput) modeInput.value = 'edit';
 
     const allowInput = document.getElementById('modal-prof-allow') as HTMLInputElement | null;
     const denyInput = document.getElementById('modal-prof-deny') as HTMLInputElement | null;
@@ -2971,9 +3218,7 @@ class WarmplaneApp {
     if (redactInput) redactInput.value = (pol?.redact_keys || pol?.redactKeys || []).join(', ');
 
     this.renderProfileServerCheckboxes(prof.servers || []);
-
-    const modal = document.getElementById('modal-add-profile');
-    if (modal) modal.classList.add('active');
+    this.openModal({ kind: 'profile-editor', mode: 'edit', profileName });
   }
 
   renderProfileServerCheckboxes(selectedServers: string[]) {
@@ -3105,8 +3350,25 @@ class WarmplaneApp {
     }
   }
 
+  private openModal(modal: ActiveModal) {
+    this.modalGate.invalidate();
+    store.setState({ activeModal: modal });
+  }
+
+  private syncModalBackdrop(modal: ActiveModal) {
+    const activeId = STATIC_MODAL_IDS[modal.kind];
+    document.querySelectorAll('.modal-backdrop').forEach(el => {
+      el.classList.toggle('active', el.id === activeId);
+    });
+  }
+
   closeModals() {
-    document.querySelectorAll('.modal-backdrop').forEach(el => el.classList.remove('active'));
+    this.modalGate.invalidate();
+    if (store.getState().activeModal.kind !== 'none') {
+      store.setState({ activeModal: { kind: 'none' } });
+    } else {
+      this.syncModalBackdrop({ kind: 'none' });
+    }
   }
 }
 

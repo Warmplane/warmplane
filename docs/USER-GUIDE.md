@@ -427,7 +427,7 @@ The `policy` block enforces global security boundaries, human approval gates, an
 
 Mark the dedicated source with `"testOnly": true` in `mcpServers`. Configure a separate origin and credential binding for an HTTP test source, or a distinct command or arguments and environment binding for stdio. Expose matching tool names and input schemas. Give the operator trust administration access and, with RBAC enabled, the undo execute permission. If the operator uses a profile, include both the live and test sources in it.
 
-In **Facade & Alias Studio**, select **Reversible**, a forward operation, an undo window, a snapshot read, a drift check, an inverse, and fixed test arguments. Use **Generate draft** to validate the mappings and review the resolved test target. **Export JSON** downloads the draft. The recorder accepts a single typed template reference per mapped value, such as `${args.path.assetId}` or `${snapshot}`. A dynamic mapping still needs the isolated test.
+In **Aliases**, select **Reversible**, a forward operation, an undo window, a snapshot read, a drift check, an inverse, and fixed test arguments. Use **Generate draft** to validate the mappings and review the resolved test target. **Export JSON** downloads the draft. The recorder accepts a single typed template reference per mapped value, such as `${args.path.assetId}` or `${snapshot}`. A dynamic mapping still needs the isolated test.
 
 Confirm and choose **Run isolated test**. Warmplane reads the fixture, makes one governed forward call, checks its post-state, and attempts cleanup through the undo engine. If a forward outcome is uncertain, check the fixture and resolve its state before starting a new test. The recorder reports the outcome without returning fixture values from reads or writes. Use **Activate tested contract** to apply the reviewed draft. Changing a selected capability, target, or draft requires a fresh review. The review token expires after 15 minutes and is single-use.
 
@@ -470,7 +470,7 @@ Confirm and choose **Run isolated test**. Warmplane reads the fixture, makes one
 
 #### Sanitize results before delivery
 
-In Control Deck, use **Trust access** to connect with an administrator credential. Open **Security Governance & Redaction**, switch to the global policy, and use **Result sanitization** to enable inspection and edit rules. The same global setting is available as `policy.resultSanitization` in `mcp_servers.json` and applies to REST, MCP, and embedded clients.
+In Control Deck, use **Trust access** to connect with an administrator credential. Open **Policy & Redaction**, switch to the global policy, and use **Result sanitization** to enable inspection and edit rules. The same global setting is available as `policy.resultSanitization` in `mcp_servers.json` and applies to REST, MCP, and embedded clients.
 
 ```json
 {
@@ -677,7 +677,7 @@ The `profiles` block defines named server constellations. Profiles allow a singl
     }
   }
   ```
-- **Constellation Boundary Enforcement**: Servers omitted from the profile constellation are marked as excluded (`🚫 EXCLUDED FROM PROFILE`). Warmplane automatically derives implicit `<server>.*` deny rules for unincluded servers.
+- **Profile Boundary Enforcement**: Servers omitted from the profile are marked as excluded (`Excluded from <profile>`). Warmplane automatically derives implicit `<server>.*` deny rules for unincluded servers.
 - **Composition with RBAC & Policy**: Profiles intersect cleanly with RBAC roles and policies:
   $$\text{Visible Surface} = \text{Full Catalog} \cap \text{Profile Servers} \cap \text{RBAC Role Scopes} \cap \text{Policy}$$
 - **Execution Gating**: Tool invocations or chained batch steps targeting servers outside the active profile return `403 TOOL_NOT_IN_PROFILE` without forwarding requests upstream.
@@ -1480,33 +1480,33 @@ curl -s "http://127.0.0.1:9090/v1/audit/export?format=jsonl" -o audit_export.jso
 
 ## 7. Enterprise Operations, UI, and Observability
 
-### 7.1 Control Deck Web UI Guide
+### 7.1 Web UI Guide
 
-The Control Deck is an embedded, zero-dependency management dashboard served at `http://127.0.0.1:9090/ui` and `http://127.0.0.1:9090/`.
+The Warmplane Web UI is an embedded, zero-dependency management dashboard served at `http://127.0.0.1:9090/ui` and `http://127.0.0.1:9090/`.
 
 #### Navigation & Views
 
-1. **Overview Cockpit (`#overview`)**:
-   - Live metrics summary: Token savings rate, ETag cache hit rate, active upstreams, and execution latency.
-   - Connected upstreams status grid with real-time health indicator dots (`connected` 🟢, `degraded` 🟡, `disconnected`/`error` 🔴).
-   - Live control plane event stream with millisecond latency timings.
-2. **Server Hub (`#servers`)**:
-   - Displays all registered upstream MCP servers with transport type (`stdio` or `http / sse`), executable/URL, live circuit breaker badges (`CLOSED`, `OPEN`, `HALF-OPEN`), and resilience policies (`failureThreshold`, `cooldownMs`, `autoRestart`).
-   - Server lifecycle actions: **`✏️ Edit`** (reconfigures transport, args, env, and resilience parameters), **`Remove`**, and **`⟳ Reload Config`**.
-   - Global header actions: **`Import Config`** (1-click sync from Claude Desktop, Cursor, Zed), **`+ Add Custom`**, and **`✨ Browse Templates`** (25 curated 1-click server templates with configurable credentials).
-3. **Capability Catalog & Interactive Playground (`#playground`)**:
+1. **Overview (`#overview`)**:
+   - Live metrics summary: Token savings rate, ETag cache hit rate, tasks & approvals, and connected upstreams.
+   - Connected upstreams status grid with real-time health indicator dots (green for connected, amber for degraded, red for disconnected/error).
+   - Recent events stream with millisecond latency timings.
+2. **Servers (`#servers`)**:
+   - Displays all registered upstream MCP servers with transport type (`stdio` or `http / sse`), executable/URL, non-healthy circuit breaker badges (`OPEN`, `HALF-OPEN`), and resilience policies (`failureThreshold`, `cooldownMs`, `autoRestart`).
+   - Server lifecycle actions: **`Edit`** (reconfigures transport, args, env, and resilience parameters), **`Remove`**, and **`Reload Config`**.
+   - Global header actions: **`Import Config`** (sync from Claude Desktop, Cursor, Zed), **`Add Custom`**, and **`Browse Templates`** (server templates with configurable credentials).
+3. **Playground (`#playground`)**:
    - Full catalog search and discovery by keyword, tag, or server ID.
-   - Interactive testing console with parameter form generator, context distillation inputs (`_jsonpath`, `_limit_lines`, `_truncate_bytes`), and raw JSON response viewer with latency timings.
-4. **Policy & Redaction Rules (`#policy`)**:
+   - Interactive testing console with parameter form generator, output filter inputs (`_jsonpath`, `_limit_lines`, `_truncate_bytes`), and raw JSON response viewer with latency timings.
+4. **Policy & Redaction (`#policy`)**:
    - Visual allow/deny list rule builder and sensitive payload key redaction management.
-5. **Alias Registry (`#aliases`)**:
+5. **Aliases (`#aliases`)**:
    - Capability, resource, and prompt alias mappings for LLM token optimization.
    - Tool contract editing for all reversibility classes, keyboard capability suggestions, field validation, retained drafts, and **Test saved contract**.
    - Alias drafts survive live refreshes and tab switches for the page session.
 6. **Action Feed & Undo (`#undo`)**:
    - Undo history in pages of 50, held sends, single-action undo, and whole-work-item rollback.
-7. **WORM Audit Log (`#audit`)**:
-   - Paginated tamper-evident audit viewer with 1-click cryptographic SHA-256 hash chain verification and export (`JSONL`/`CSV`).
+7. **Audit Trail (`#audit`)**:
+   - Paginated tamper-evident audit viewer with cryptographic SHA-256 hash chain verification and export (`JSONL`/`CSV`).
 
 ### 7.2 Health Probes
 

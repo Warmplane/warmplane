@@ -1,8 +1,9 @@
 import { escapeHtml } from '../escape';
-import { store } from '../state';
+import { AppState, store } from '../state';
 import { api } from '../api';
 import type { McpServerConfig, ServerStatus } from '../api';
 import { findTemplateForServer } from '../templates';
+import { clientTransportLabel, filterClientApps, renderClientProfileOptions } from './client-list';
 
 export function renderOpenApiStatus(status: ServerStatus | undefined, remote: boolean): string {
   const source = status?.remote_spec || remote ? 'Remote spec' : 'Local spec';
@@ -38,7 +39,7 @@ export function serverConnection(config: McpServerConfig | undefined, status: Se
     cardProtocol: status?.protocol_version ? protocolBadge(status.protocol_version) : '',
     address: `${command ? 'Command: ' : 'URL: '}<code>${escapeHtml(address || '')}</code>`,
     diagnosticsLabel: 'Process Supervision',
-    reloadLabel: '⚡ Restart',
+    reloadLabel: 'Restart',
     editable: true,
   };
 }
@@ -51,7 +52,7 @@ function renderAvailability(server: string, error: string | undefined, missing: 
   return degraded && (error || missing.length) ? `
         <div style="background: rgba(239, 68, 68, 0.08); border-left: 3px solid var(--amber-400); border-radius: var(--radius-xs); padding: 8px 12px; margin-top: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
           <div style="font-size: 11px; color: var(--amber-300); font-family: var(--ff-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-            <span style="font-weight: 700; color: var(--amber-400);">⚠️ Diagnostics:</span> ${escapeHtml(error || `Missing required environment variable(s): ${missing.join(', ')}`)}
+            <span style="font-weight: 700; color: var(--amber-400);">Diagnostics:</span> ${escapeHtml(error || `Missing required environment variable(s): ${missing.join(', ')}`)}
           </div>
           <button class="btn btn-ghost" style="padding: 2px 8px; font-size: 10.5px; color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3);" onclick="window.app.openServerDiagnosticsModal('${escapeHtml(server)}')">Details</button>
         </div>
@@ -76,7 +77,7 @@ export function renderServers(): string {
           Warmplane bridges local tools and remote MCP servers into one unified facade. Add your first server or import existing configs from Claude Desktop or Cursor.
         </p>
         <div style="display: flex; gap: 8px; justify-content: center;">
-          <button class="btn btn-primary" onclick="window.app.openTemplateCatalog()">✨ Browse Templates</button>
+          <button class="btn btn-primary" onclick="window.app.openTemplateCatalog()">Browse Templates</button>
           <button class="btn btn-ghost" onclick="window.app.openAddServerModal()">+ Add Custom</button>
           <button class="btn btn-ghost" onclick="window.app.openImportModal()">Sync from IDEs</button>
         </div>
@@ -96,20 +97,20 @@ export function renderServers(): string {
       );
 
       const envBadgesList = s.env ? Object.entries(s.env).map(([envK, v]) => {
-        if (v.startsWith('keychain://')) return `<span class="brand-badge" style="color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.3);">🔒 ${escapeHtml(envK)} (Keychain)</span>`;
-        if (v.startsWith('op://')) return `<span class="brand-badge" style="color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.3);">🔒 ${escapeHtml(envK)} (1Password)</span>`;
-        if (v.startsWith('env://')) return `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3);">🔒 ${escapeHtml(envK)} (Env)</span>`;
+        if (v.startsWith('keychain://')) return `<span class="brand-badge" style="color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.3);">${escapeHtml(envK)} (Keychain)</span>`;
+        if (v.startsWith('op://')) return `<span class="brand-badge" style="color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.3);">${escapeHtml(envK)} (1Password)</span>`;
+        if (v.startsWith('env://')) return `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3);">${escapeHtml(envK)} (Env)</span>`;
         return `<span style="color: var(--text-dim);">${escapeHtml(envK)}=***</span>`;
       }) : [];
 
       for (const m of missingRequiredEnv) {
-        envBadgesList.push(`<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);" title="Required environment variable '${escapeHtml(m.key)}' is missing">⚠️ Missing ${escapeHtml(m.key)}</span>`);
+        envBadgesList.push(`<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);" title="Required environment variable '${escapeHtml(m.key)}' is missing">Missing ${escapeHtml(m.key)}</span>`);
       }
 
       const envBadges = envBadgesList.length > 0 ? envBadgesList.join(' ') : 'None';
 
       const cb = (state.circuitBreakers || []).find(c => c.server_id === k);
-      let cbBadge = `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.25);">Circuit: CLOSED</span>`;
+      let cbBadge = '';
       if (cb) {
         if (cb.state === 'open') {
           cbBadge = `<span class="brand-badge" style="color: var(--red-400); border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1);">Circuit: OPEN (${cb.consecutive_failures} failures)</span>`;
@@ -133,16 +134,11 @@ export function renderServers(): string {
 
       const errorBannerHtml = renderAvailability(k, statusInfo?.error, missingRequiredEnv.map(field => field.key), isDegraded || isError);
 
-      const profileBoundaryBadge = isProfileActive ? (
-        isIncludedInProfile
-          ? `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(34, 197, 94, 0.3); background: rgba(34, 197, 94, 0.08); display: inline-flex; align-items: center; gap: 6px;">
-              ✔ IN CONSTELLATION
-              <button style="background: none; border: none; color: var(--amber-400); font-size: 10px; cursor: pointer; padding: 0 2px; text-decoration: underline;" onclick="window.app.toggleServerInProfile('${escapeHtml(activeProfName!)}', '${escapeHtml(k)}', false)">Exclude</button>
-            </span>`
-          : `<span class="brand-badge" style="color: var(--amber-400); border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); display: inline-flex; align-items: center; gap: 6px;">
-              🚫 EXCLUDED FROM PROFILE: ${escapeHtml(activeProfName!)}
-              <button style="background: none; border: none; color: var(--green-400); font-size: 10px; cursor: pointer; padding: 0 2px; text-decoration: underline; font-weight: 700;" onclick="window.app.toggleServerInProfile('${escapeHtml(activeProfName!)}', '${escapeHtml(k)}', true)">+ Include</button>
-            </span>`
+      const profileBoundaryBadge = isProfileActive && !isIncludedInProfile ? (
+        `<span class="brand-badge" style="color: var(--amber-400); border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); display: inline-flex; align-items: center; gap: 6px;">
+          Excluded from ${escapeHtml(activeProfName!)}
+          <button style="background: none; border: none; color: var(--green-400); font-size: 10px; cursor: pointer; padding: 0 2px; text-decoration: underline; font-weight: 700;" onclick="window.app.toggleServerInProfile('${escapeHtml(activeProfName!)}', '${escapeHtml(k)}', true)">Include</button>
+        </span>`
       ) : '';
 
       const cardStyle = (isProfileActive && !isIncludedInProfile)
@@ -157,7 +153,7 @@ export function renderServers(): string {
                 <span style="width: 8px; height: 8px; border-radius: 50%; background: ${statusColor}; display: inline-block;"></span>
                 <span style="font-size: 15px; font-weight: 700; color: var(--text-main);">${escapeHtml(k)}</span>
                 <span class="brand-badge">${connection.transport}</span>
-                <span class="brand-badge" style="color: ${statusColor}; border-color: ${hasMissingKeys ? 'rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1);' : 'rgba(245, 158, 11, 0.3);'}">${statusBadgeText}</span>
+                ${isDegraded || isError || hasMissingKeys ? `<span class="brand-badge" style="color: ${statusColor}; border-color: ${hasMissingKeys ? 'rgba(245, 158, 11, 0.5)' : 'rgba(248, 113, 113, 0.4)'}; background: rgba(245, 158, 11, 0.08);">${statusBadgeText}</span>` : ''}
                 ${connection.cardProtocol}
                 ${cbBadge}
                 ${profileBoundaryBadge}
@@ -166,14 +162,15 @@ export function renderServers(): string {
                 ${connection.address}
               </div>
               <div style="display: flex; gap: 14px; font-family: var(--ff-mono); font-size: 11px; color: var(--text-dim); margin-top: 4px; align-items: center; flex-wrap: wrap;">
-                ${connection.editable ? `<span>🛡️ ${escapeHtml(resDetails)}</span>` : '<span>Configure in the local settings file</span>'}
+                ${connection.editable ? `<span>${escapeHtml(resDetails)}</span>` : '<span>Configure in the local settings file</span>'}
                 ${s.env && Object.keys(s.env).length > 0 ? `<span>Env: ${envBadges}</span>` : ''}
               </div>
             </div>
             <div style="display: flex; gap: 8px; align-items: center; flex-shrink: 0;">
               <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px; color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.3);" onclick="window.app.restartServer('${escapeHtml(k)}')">${connection.reloadLabel}</button>
-              <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.openServerDiagnosticsModal('${escapeHtml(k)}')">🔍 Diagnostics</button>
-              ${connection.editable ? `<button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.openEditServerModal('${escapeHtml(k)}')">✏️ Edit</button>` : ''}
+              <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.openServerDiagnosticsModal('${escapeHtml(k)}')">Diagnostics</button>
+              ${connection.editable ? `<button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.openEditServerModal('${escapeHtml(k)}')">Edit</button>` : ''}
+              ${isProfileActive && isIncludedInProfile ? `<button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.toggleServerInProfile('${escapeHtml(activeProfName!)}', '${escapeHtml(k)}', false)">Exclude</button>` : ''}
               <button class="btn btn-danger" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.deleteServer('${escapeHtml(k)}')">${isProfileActive ? 'Delete Globally' : 'Remove'}</button>
             </div>
           </div>
@@ -185,16 +182,13 @@ export function renderServers(): string {
 
   const profileConstellationBanner = isProfileActive ? `
     <div class="bento-card" style="margin-bottom: 16px; background: rgba(245, 158, 11, 0.05); border: 1px solid rgba(245, 158, 11, 0.3); display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap;">
-      <div style="display: flex; align-items: center; gap: 10px; flex: 1; min-width: 260px;">
-        <span style="font-size: 18px; flex-shrink: 0;">🌌</span>
-        <div>
-          <div style="font-size: 13px; font-weight: 700; color: var(--amber-400); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span>Active Profile Constellation: <code style="font-size: 13px; color: var(--text-main);">${escapeHtml(activeProfName!)}</code></span>
-            <span class="brand-badge" style="color: var(--text-main);">${includedServers.length} of ${keys.length} servers included</span>
-          </div>
-          <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">
-            Excluded servers are unavailable to clients connected via this profile. Tools from excluded servers are automatically hidden.
-          </div>
+      <div style="flex: 1; min-width: 260px;">
+        <div style="font-size: 13px; font-weight: 700; color: var(--amber-400); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span>Active Profile: <code style="font-size: 13px; color: var(--text-main);">${escapeHtml(activeProfName!)}</code></span>
+          <span class="brand-badge" style="color: var(--text-main);">${includedServers.length} of ${keys.length} servers included</span>
+        </div>
+        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">
+          Excluded servers are unavailable to clients connected via this profile. Tools from excluded servers are hidden.
         </div>
       </div>
       <div style="display: flex; gap: 8px; flex-shrink: 0;">
@@ -223,13 +217,70 @@ export function renderServers(): string {
   `;
 }
 
+export function renderServerClientRows(state: AppState): string {
+  const profiles = Object.keys(state.config.profiles || {});
+  const currentCategory = state.clientFilterCategory || 'all';
+  const searchQuery = (state.clientSearchQuery || '').trim();
+  const filteredClients = filterClientApps(state, true);
+
+  if (filteredClients.length === 0) {
+    return `<div style="padding: 24px; text-align: center; color: var(--text-dim); font-size: 12px;">No AI clients match the filter "${escapeHtml(searchQuery || currentCategory)}".</div>`;
+  }
+
+  return filteredClients.map(c => {
+    const statusBadge = c.is_attached
+      ? `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1);">Connected · ${clientTransportLabel(c)}${c.attached_profile ? ` · ${escapeHtml(c.attached_profile)}` : ''}</span>`
+      : c.config_exists
+      ? `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.08);">Ready</span>`
+      : c.app_installed
+      ? `<span class="brand-badge" style="color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.25);">Installed</span>`
+      : `<span class="brand-badge" style="color: var(--text-dim); border-color: rgba(255, 255, 255, 0.1);">Not Found</span>`;
+
+    const profileOptions = renderClientProfileOptions(c, profiles, state.activeProfile, 'Profile: ');
+
+    const actionBtn = c.is_attached
+      ? `<button class="btn btn-ghost" style="padding: 3px 10px; font-size: 11px; color: var(--red-400); border-color: rgba(248, 113, 113, 0.3);" onclick="window.app.detachClient('${escapeHtml(c.id)}')">Disconnect</button>`
+      : `<button class="btn btn-primary" style="padding: 3px 10px; font-size: 11px;" onclick="window.app.attachClient('${escapeHtml(c.id)}')">Connect</button>`;
+
+    return `
+      <div style="display: grid; grid-template-columns: 200px 130px 1fr 140px 100px; align-items: center; gap: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); transition: background 0.15s;" onmouseover="this.style.background='var(--surface-hover)'" onmouseout="this.style.background='var(--surface)'">
+        <div>
+          <div style="font-weight: 700; font-size: 13px; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
+            <span>${escapeHtml(c.name)}</span>
+          </div>
+          <div style="font-size: 10.5px; color: var(--text-dim);">${escapeHtml(c.category)}</div>
+        </div>
+
+        <div>
+          ${statusBadge}
+        </div>
+
+        <div style="font-family: var(--ff-mono); font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(c.config_path)}">
+          ${escapeHtml(c.config_path)}
+        </div>
+
+        <div>
+          ${profiles.length > 0 && !c.is_attached ? `
+            <select id="client-prof-${escapeHtml(c.id)}" class="form-input" style="font-size: 10.5px; padding: 2px 6px; height: 26px; width: 100%;">
+              <option value="">All Tools (Default)</option>
+              ${profileOptions}
+            </select>
+          ` : `<span style="font-size: 11px; color: var(--text-dim);">${c.other_servers_count > 0 ? `${c.other_servers_count} other tools` : 'Single facade'}</span>`}
+        </div>
+
+        <div style="text-align: right;">
+          ${actionBtn}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 function renderClientIntegrations(): string {
   const state = store.getState();
   const clients = state.clients || [];
-  const profiles = Object.keys(state.config.profiles || {});
   const isCollapsed = state.clientsCollapsed;
   const currentCategory = state.clientFilterCategory || 'all';
-  const searchQuery = (state.clientSearchQuery || '').toLowerCase().trim();
 
   if (clients.length === 0) {
     return '';
@@ -240,29 +291,10 @@ function renderClientIntegrations(): string {
   const idesCount = clients.filter(c => c.category.toLowerCase().includes('ide') || c.category.toLowerCase().includes('extension')).length;
   const agentsCount = clients.filter(c => c.category.toLowerCase().includes('agent') || c.category.toLowerCase().includes('cli') || c.category.toLowerCase().includes('platform')).length;
 
-  // Filter clients
-  const filteredClients = clients.filter(c => {
-    // Search query filter
-    if (searchQuery) {
-      const matchName = c.name.toLowerCase().includes(searchQuery);
-      const matchId = c.id.toLowerCase().includes(searchQuery);
-      const matchCat = c.category.toLowerCase().includes(searchQuery);
-      const matchPath = c.config_path.toLowerCase().includes(searchQuery);
-      if (!matchName && !matchId && !matchCat && !matchPath) return false;
-    }
-
-    // Category tab filter
-    if (currentCategory === 'connected') return c.is_attached;
-    if (currentCategory === 'ready') return c.config_exists || c.app_installed;
-    if (currentCategory === 'ides') return c.category.toLowerCase().includes('ide') || c.category.toLowerCase().includes('extension');
-    if (currentCategory === 'agents') return c.category.toLowerCase().includes('agent') || c.category.toLowerCase().includes('cli') || c.category.toLowerCase().includes('platform');
-    return true;
-  });
-
   const categoryPills = [
     { id: 'all', label: `All Ecosystems (${clients.length})` },
     { id: 'ready', label: `Ready / Installed (${detectedCount + attachedCount})` },
-    { id: 'connected', label: `⚡ Connected (${attachedCount})` },
+    { id: 'connected', label: `Connected (${attachedCount})` },
     { id: 'ides', label: `IDEs & Editors (${idesCount})` },
     { id: 'agents', label: `Agents & CLIs (${agentsCount})` },
   ].map(tab => {
@@ -277,81 +309,23 @@ function renderClientIntegrations(): string {
     `;
   }).join('');
 
-  const clientRows = filteredClients.length === 0
-    ? `<div style="padding: 24px; text-align: center; color: var(--text-dim); font-size: 12px;">No AI clients match the filter "${escapeHtml(searchQuery || currentCategory)}".</div>`
-    : filteredClients.map(c => {
-        const isAttached = c.is_attached;
-        const isDetected = c.config_exists;
-        const isInstalled = c.app_installed;
-
-        let statusBadge = `<span class="brand-badge" style="color: var(--text-dim); border-color: rgba(255, 255, 255, 0.1);">Not Found</span>`;
-        if (isAttached) {
-          const profText = c.attached_profile ? ` · ${c.attached_profile}` : '';
-          const transportText = c.attached_transport === 'http' ? 'HTTP' : 'stdio';
-          statusBadge = `<span class="brand-badge" style="color: var(--green-400); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1);">⚡ Connected · ${transportText}${escapeHtml(profText)}</span>`;
-        } else if (isDetected) {
-          statusBadge = `<span class="brand-badge" style="color: var(--amber-300); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.08);">○ Ready</span>`;
-        } else if (isInstalled) {
-          statusBadge = `<span class="brand-badge" style="color: var(--cyan-400); border-color: rgba(34, 211, 238, 0.25);">○ Installed</span>`;
-        }
-
-        const activeProfile = state.activeProfile;
-        const profileOptions = profiles.map(p => `
-          <option value="${escapeHtml(p)}" ${activeProfile === p || c.attached_profile === p ? 'selected' : ''}>Profile: ${escapeHtml(p)}</option>
-        `).join('');
-
-        const actionBtn = isAttached
-          ? `<button class="btn btn-ghost" style="padding: 3px 10px; font-size: 11px; color: var(--red-400); border-color: rgba(248, 113, 113, 0.3);" onclick="window.app.detachClient('${escapeHtml(c.id)}')">Disconnect</button>`
-          : `<button class="btn btn-primary" style="padding: 3px 10px; font-size: 11px;" onclick="window.app.attachClient('${escapeHtml(c.id)}')">⚡ Connect</button>`;
-
-        return `
-          <div style="display: grid; grid-template-columns: 200px 130px 1fr 140px 100px; align-items: center; gap: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); transition: background 0.15s;" onmouseover="this.style.background='var(--surface-hover)'" onmouseout="this.style.background='var(--surface)'">
-            <div>
-              <div style="font-weight: 700; font-size: 13px; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
-                <span>${escapeHtml(c.name)}</span>
-              </div>
-              <div style="font-size: 10.5px; color: var(--text-dim);">${escapeHtml(c.category)}</div>
-            </div>
-
-            <div>
-              ${statusBadge}
-            </div>
-
-            <div style="font-family: var(--ff-mono); font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(c.config_path)}">
-              ${escapeHtml(c.config_path)}
-            </div>
-
-            <div>
-              ${profiles.length > 0 && !isAttached ? `
-                <select id="client-prof-${escapeHtml(c.id)}" class="form-input" style="font-size: 10.5px; padding: 2px 6px; height: 26px; width: 100%;">
-                  <option value="">All Tools (Default)</option>
-                  ${profileOptions}
-                </select>
-              ` : `<span style="font-size: 11px; color: var(--text-dim);">${c.other_servers_count > 0 ? `${c.other_servers_count} other tools` : 'Single facade'}</span>`}
-            </div>
-
-            <div style="text-align: right;">
-              ${actionBtn}
-            </div>
-          </div>
-        `;
-      }).join('');
+  const clientRows = renderServerClientRows(state);
 
   return `
-    <div class="bento-card" style="margin-top: 28px; padding: 14px 18px; border-color: rgba(245, 158, 11, 0.2); background: rgba(18, 24, 38, 0.4);">
+    <div class="bento-card" style="margin-top: 28px; padding: 14px 18px;">
       <div style="display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;" onclick="window.app.toggleClientsCollapse()">
         <div>
           <div style="font-size: 14px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 8px;">
-            <span>⚡ 1-Click AI Client Integrations</span>
-            <span class="brand-badge" style="color: var(--amber-400); border-color: rgba(245, 158, 11, 0.3);">${attachedCount > 0 ? `${attachedCount} Connected` : `${clients.length} Ecosystems Supported`}</span>
+            <span>AI Client Integrations</span>
+            <span class="brand-badge" style="color: var(--amber-400); border-color: rgba(245, 158, 11, 0.3);">${attachedCount > 0 ? `${attachedCount} Connected` : `${clients.length} Supported`}</span>
           </div>
           <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">
-            Attach Warmplane's unified facade to desktop IDEs, CLI assistants, and autonomous agent platforms without editing JSON/TOML files.
+            Connect desktop IDEs, CLI assistants, and agents to Warmplane without editing config files manually.
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
-          <button class="btn btn-ghost" style="padding: 3px 8px; font-size: 11px;" onclick="event.stopPropagation(); window.app.refreshClients()">⟳ Scan Ecosystems</button>
-          <span style="font-size: 12px; color: var(--text-dim);">${isCollapsed ? '▼ Show' : '▲ Hide'}</span>
+          <button class="btn btn-ghost" style="padding: 3px 8px; font-size: 11px;" onclick="event.stopPropagation(); window.app.refreshClients()">Scan</button>
+          <span style="font-size: 12px; color: var(--text-dim);">${isCollapsed ? 'Show' : 'Hide'}</span>
         </div>
       </div>
 
@@ -362,7 +336,7 @@ function renderClientIntegrations(): string {
               ${categoryPills}
             </div>
             <div style="position: relative;">
-              <input type="text" class="form-input" style="font-size: 11px; padding: 4px 10px; width: 180px; height: 26px; border-radius: 100px;" placeholder="🔍 Search clients..." value="${escapeHtml(state.clientSearchQuery || '')}" oninput="window.app.setClientSearchQuery(this.value)">
+              <input type="text" class="form-input" style="font-size: 11px; padding: 4px 10px; width: 180px; height: 26px; border-radius: 100px;" placeholder="Search clients..." value="${escapeHtml(state.clientSearchQuery || '')}" oninput="window.app.setClientSearchQuery(this.value)">
             </div>
           </div>
 
@@ -371,10 +345,12 @@ function renderClientIntegrations(): string {
               <span>Application</span>
               <span>Status</span>
               <span>Configuration Path</span>
-              <span>Constellation Scope</span>
+              <span>Profile Scope</span>
               <span style="text-align: right;">Action</span>
             </div>
-            ${clientRows}
+            <div id="servers-clients-list" style="display: flex; flex-direction: column; gap: 6px;">
+              ${clientRows}
+            </div>
           </div>
         </div>
       ` : ''}

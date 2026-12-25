@@ -16,7 +16,7 @@ export function renderProfiles(): string {
       <div style="padding: 40px; text-align: center; color: var(--text-dim); background: var(--surface-card); border-radius: var(--radius-md); border: 1px dashed var(--border);">
         <div style="font-size: 15px; color: var(--text-main); font-weight: 600; margin-bottom: 8px;">No Profiles Configured</div>
         <p style="font-size: 12px; margin-bottom: 20px; max-width: 480px; margin-left: auto; margin-right: auto;">
-          Profiles allow Warmplane to serve multiple task-relevant server constellations (e.g. <code>coding</code>, <code>support</code>, <code>data</code>) from one running daemon process.
+          Profiles allow Warmplane to serve task-specific server subsets (e.g. <code>coding</code>, <code>support</code>, <code>data</code>) from one running daemon process.
         </p>
         <button class="btn btn-primary" onclick="window.app.openAddProfileModal()">+ Create First Profile</button>
       </div>
@@ -83,7 +83,7 @@ export function renderProfiles(): string {
                 </button>
               `}
               <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.openEditProfileModal('${escapeHtml(name)}')">
-                ✏️ Edit
+                Edit
               </button>
               <button class="btn btn-danger" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.deleteProfile('${escapeHtml(name)}')">
                 Remove
@@ -106,15 +106,9 @@ export function renderProfiles(): string {
       </div>
     </div>
 
-    <!-- Quick Info Box -->
-    <div class="bento-card" style="margin-bottom: 18px; background: rgba(245, 158, 11, 0.03); border: 1px solid rgba(245, 158, 11, 0.15);">
-      <div style="display: flex; gap: 12px; align-items: center;">
-        <span style="font-size: 20px;">💡</span>
-        <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5;">
-          HTTP clients can select profiles dynamically using the <code style="color: var(--amber-400);">X-Warmplane-Profile: &lt;name&gt;</code> header or <code style="color: var(--amber-400);">?profile=&lt;name&gt;</code> query parameter. MCP stdio clients can pass <code style="color: var(--amber-400);">--profile &lt;name&gt;</code>.
-        </div>
-      </div>
-    </div>
+    <p style="margin-bottom: 18px; font-size: 12px; color: var(--text-muted); line-height: 1.5;">
+      HTTP clients can select profiles dynamically using the <code style="color: var(--amber-400);">X-Warmplane-Profile: &lt;name&gt;</code> header or <code style="color: var(--amber-400);">?profile=&lt;name&gt;</code> query parameter. Stdio clients can pass <code style="color: var(--amber-400);">--profile &lt;name&gt;</code>.
+    </p>
 
     ${profilesListHtml}
   `;

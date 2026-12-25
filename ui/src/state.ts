@@ -14,7 +14,53 @@ import {
   ClientAppStatus,
   SecretItem,
   UndoEntrySummary,
+  EcosystemSource,
 } from './api';
+import { AsyncState, AuthState, SseStatus, asyncIdle, asyncLoading } from './machine';
+
+export interface PlaygroundResponse {
+  status: number;
+  durationMs: number;
+  data: any;
+}
+
+export type ExecutionState =
+  | { status: 'idle'; result: PlaygroundResponse | null }
+  | { status: 'running'; requestId?: string; result: PlaygroundResponse | null };
+
+export interface PlaygroundFilters {
+  tools: string;
+  resources: string;
+  prompts: string;
+}
+
+export type ActiveModal =
+  | { kind: 'none' }
+  | { kind: 'trust-access'; submitting: boolean }
+  | { kind: 'server-editor'; mode: 'create' }
+  | { kind: 'server-editor'; mode: 'edit'; serverName: string }
+  | { kind: 'templates'; category: string; filter: string }
+  | { kind: 'configure-template'; templateId: string }
+  | { kind: 'profile-editor'; mode: 'create' }
+  | { kind: 'profile-editor'; mode: 'edit'; profileName: string }
+  | { kind: 'client-attach'; clientId: string; transport: 'stdio' | 'http'; profile?: string }
+  | { kind: 'server-diagnostics'; serverName: string }
+  | { kind: 'import-ecosystem'; state: AsyncState<EcosystemSource[]>; importing: boolean }
+  | { kind: 'task-inspector'; taskId: string; state: AsyncState<TaskItem> }
+  | { kind: 'batch-pipeline' }
+  | { kind: 'audit-event'; event: AuditEventItem };
+
+export type TabId =
+  | 'overview'
+  | 'servers'
+  | 'playground'
+  | 'tasks'
+  | 'undo'
+  | 'audit'
+  | 'policy'
+  | 'secrets'
+  | 'aliases'
+  | 'profiles';
 
 export interface AuditFiltersState {
   search: string;
@@ -35,8 +81,9 @@ export interface BatchStepState {
 export interface AppState {
   configPath: string;
   config: McpConfig;
-  configReady: boolean;
-  configError: string | null;
+  configState: AsyncState<McpConfig>;
+  auth: AuthState;
+  sseStatus: SseStatus;
   serverStatuses: Record<string, ServerStatus>;
   circuitBreakers: CircuitBreakerSnapshot[];
   clients: ClientAppStatus[];
@@ -58,32 +105,30 @@ export interface AppState {
   undoOffset: number;
   undoTotal: number;
   undoLoading: boolean;
-  selectedTaskId: string | null;
   taskFilterStatus: string;
   approvals: PendingApproval[];
   approvalError: string | null;
   auditEvents: AuditEventItem[];
   auditTotal: number;
   auditFilters: AuditFiltersState;
-  auditSelectedEvent: AuditEventItem | null;
   auditStats: AuditStats | null;
-  auditVerification: VerificationReport | null;
+  auditVerification: AsyncState<VerificationReport>;
   selectedCapabilityId: string | null;
   selectedResourceId: string | null;
   selectedPromptId: string | null;
   playgroundMode: 'tools' | 'resources' | 'prompts';
   playgroundArgs: Record<string, string>;
-  isExecuting: boolean;
+  playgroundFilters: PlaygroundFilters;
   playgroundAsyncTask: boolean;
-  activeRequestId: string | null;
-  isBatchModalOpen: boolean;
+  toolExecution: ExecutionState;
+  resourceExecution: ExecutionState;
+  promptExecution: ExecutionState;
+  busyActions: string[];
+  activeModal: ActiveModal;
   batchSteps: BatchStepState[];
-  activeTab: 'overview' | 'servers' | 'playground' | 'tasks' | 'undo' | 'approvals' | 'audit' | 'policy' | 'secrets' | 'aliases' | 'profiles';
+  activeTab: TabId;
   activeProfile: string | null;
   eventLogs: Array<{ time: string; method: string; target: string; status: string; latency: string }>;
-  executionResult: { status: number; durationMs: number; data: any } | null;
-  resourceReadResult: { status: number; durationMs: number; data: any } | null;
-  promptGetResult: { status: number; durationMs: number; data: any } | null;
   metrics: {
     totalCatalogRequests: number;
     totalEtagHits: number;
@@ -98,8 +143,9 @@ class Store {
   private state: AppState = {
     configPath: 'mcp_servers.json',
     config: { mcpServers: {} },
-    configReady: false,
-    configError: null,
+    configState: asyncLoading(),
+    auth: { trustAdmin: false, approvalOperator: false },
+    sseStatus: 'connecting',
     serverStatuses: {},
     circuitBreakers: [],
     clients: [],
@@ -121,7 +167,6 @@ class Store {
     undoOffset: 0,
     undoTotal: 0,
     undoLoading: false,
-    selectedTaskId: null,
     taskFilterStatus: 'all',
     approvals: [],
     approvalError: null,
@@ -135,18 +180,20 @@ class Store {
       limit: 25,
       offset: 0,
     },
-    auditSelectedEvent: null,
     auditStats: null,
-    auditVerification: null,
+    auditVerification: asyncIdle(),
     selectedCapabilityId: null,
     selectedResourceId: null,
     selectedPromptId: null,
     playgroundMode: 'tools',
     playgroundArgs: {},
-    isExecuting: false,
+    playgroundFilters: { tools: '', resources: '', prompts: '' },
     playgroundAsyncTask: false,
-    activeRequestId: null,
-    isBatchModalOpen: false,
+    toolExecution: { status: 'idle', result: null },
+    resourceExecution: { status: 'idle', result: null },
+    promptExecution: { status: 'idle', result: null },
+    busyActions: [],
+    activeModal: { kind: 'none' },
     batchSteps: [
       { id: 'step_1', capability_id: '', argsJson: '{}', continue_on_error: false },
       { id: 'step_2', capability_id: '', argsJson: '{}', continue_on_error: true }
@@ -154,9 +201,6 @@ class Store {
     activeTab: 'overview',
     activeProfile: null,
     eventLogs: [],
-    executionResult: null,
-    resourceReadResult: null,
-    promptGetResult: null,
     metrics: {
       totalCatalogRequests: 0,
       totalEtagHits: 0,
@@ -165,6 +209,8 @@ class Store {
     },
   };
   private listeners: Listener[] = [];
+  private batchDepth = 0;
+  private batchDirty = false;
 
   getState(): AppState {
     return this.state;
@@ -172,6 +218,27 @@ class Store {
 
   setState(partial: Partial<AppState>) {
     this.state = { ...this.state, ...partial };
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
+    this.notify();
+  }
+
+  batch(fn: () => void) {
+    this.batchDepth++;
+    try {
+      fn();
+    } finally {
+      this.batchDepth--;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.notify();
+      }
+    }
+  }
+
+  private notify() {
     this.listeners.forEach(l => l(this.state));
   }
 

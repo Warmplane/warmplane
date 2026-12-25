@@ -1,8 +1,22 @@
+import type { ReversibilityClass } from '../api';
 import { escapeHtml } from '../escape';
 import { store } from '../state';
 import { renderCapabilityInput, renderReversibilityEditor } from './reversibility-editor';
 
 export type AliasKind = 'tool' | 'resource' | 'prompt';
+
+export type AliasFormMode =
+  | { kind: 'create' }
+  | { kind: 'edit'; name: string };
+
+export interface AliasFormState {
+  mode: AliasFormMode;
+  aliasKind: AliasKind;
+  reversibilityClass: '' | ReversibilityClass;
+  saving: boolean;
+  error: string;
+}
+
 const aliasGroups = [
   { kind: 'tool', label: 'Tool', color: 'cyan-400', key: 'capabilityAliases' },
   { kind: 'resource', label: 'Resource', color: 'green-400', key: 'resourceAliases' },
@@ -15,12 +29,9 @@ export function getSavedAlias(kind: AliasKind, name: string) {
   return aliases && Object.hasOwn(aliases, name) ? aliases[name] : undefined;
 }
 
-export interface AliasTestStatus {
-  running: boolean;
-  savedAlias: string;
-  message: string;
-  failed?: boolean;
-}
+export type AliasTestStatus =
+  | { status: 'running'; savedAlias: string; message: string }
+  | { status: 'passed' | 'failed'; savedAlias: string; message: string };
 
 export function renderAliasList(tests: ReadonlyMap<string, AliasTestStatus>): string {
   const { config, configPath } = store.getState();
@@ -29,7 +40,9 @@ export function renderAliasList(tests: ReadonlyMap<string, AliasTestStatus>): st
       const details = typeof alias === 'object' ? alias : undefined;
       const contract = kind === 'tool' ? details?.reversibility : undefined;
       const status = tests.get(name);
-      const test = status?.running || status?.savedAlias === JSON.stringify(alias) ? status : undefined;
+      const test = status?.status === 'running' || status?.savedAlias === JSON.stringify(alias) ? status : undefined;
+      const running = test?.status === 'running';
+      const failed = test?.status === 'failed';
       const attrs = `data-alias-kind="${kind}" data-alias-name="${escapeHtml(name)}"`;
       return `
         <div class="feed-row alias-row">
@@ -45,10 +58,10 @@ export function renderAliasList(tests: ReadonlyMap<string, AliasTestStatus>): st
           </div>
           <div class="alias-row-actions">
             <button type="button" class="btn btn-ghost" data-alias-action="edit" ${attrs}>Edit</button>
-            ${contract?.testTarget ? `<button type="button" class="btn btn-ghost" data-alias-action="test" ${attrs} aria-disabled="${!!test?.running}">${test?.running ? 'Testing…' : 'Test saved contract'}</button>` : ''}
+            ${contract?.testTarget ? `<button type="button" class="btn btn-ghost" data-alias-action="test" ${attrs} aria-disabled="${running}">${running ? 'Testing…' : 'Test saved contract'}</button>` : ''}
             <button type="button" class="btn btn-ghost" data-alias-action="delete" ${attrs} aria-label="Delete ${escapeHtml(name)}">Delete</button>
           </div>
-          ${contract?.testTarget ? `<div role="status" class="alias-test-status${test?.failed ? ' alias-test-failed' : ''}">${escapeHtml(test?.message)}</div>` : ''}
+          ${contract?.testTarget ? `<div role="status" class="alias-test-status${failed ? ' alias-test-failed' : ''}">${escapeHtml(test?.message)}</div>` : ''}
         </div>`;
     })
   );
@@ -91,7 +104,7 @@ export function renderAliases(): string {
         <input type="text" class="form-input" id="alias-summary" aria-label="Alias summary" placeholder="Optional custom description / prompt instruction (e.g. Fast hybrid code search)" style="font-size: 12px;">
         <label id="alias-passthrough-container" style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-main); cursor: pointer; user-select: none; white-space: nowrap;">
           <input type="checkbox" id="alias-passthrough" style="accent-color: var(--amber-400); cursor: pointer;">
-          <span>⚡ Native Passthrough Tool</span>
+          <span>Native Passthrough Tool</span>
         </label>
       </div>
       ${renderReversibilityEditor()}

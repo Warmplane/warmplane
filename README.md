@@ -6,7 +6,7 @@
 
 > **The local control plane that keeps Model Context Protocol (MCP) sessions warm with compact capability facades, policy governance, and deterministic execution.**
 > 
-> v0.35.0 — [Changelog](#changelog) · [User Guide](docs/USER-GUIDE.md) · [Agent Skill](.skills/warmplane/SKILL.md) · [Performance](docs/PERFORMANCE.md) · [Whitepaper](docs/WHITEPAPER.md) · [OpenAPI](docs/openapi.yaml)
+> v0.35.1 — [Changelog](#changelog) · [User Guide](docs/USER-GUIDE.md) · [Agent Skill](.skills/warmplane/SKILL.md) · [Performance](docs/PERFORMANCE.md) · [Whitepaper](docs/WHITEPAPER.md) · [OpenAPI](docs/openapi.yaml)
 
 ---
 
@@ -26,7 +26,7 @@ Warmplane is a local control plane and reverse proxy for AI tool calling. It mai
 
 ## Undo and cancellation
 
-Capability aliases can declare a cancellation hold or a snapshot/inverse contract. Operators can undo an action or roll back a work item, with policy, tenant, expiry, and audit checks applied to execution. Configure contracts in **Facade & Alias Studio** and inspect actions in **Action Feed & Undo**, including paginated history.
+Capability aliases can declare a cancellation hold or a snapshot/inverse contract. Operators can undo an action or roll back a work item, with policy, tenant, expiry, and audit checks applied to execution. Configure contracts in **Aliases** and inspect actions in **Action Feed & Undo**, including paginated history.
 
 Use `warmplane undo list`, `warmplane undo run <undo-id>`, `warmplane undo rollback <work-item-id>`, and `warmplane undo test <alias>`. Contract testing requires a dedicated test server and fixed test arguments. Snapshot and drift-check capabilities must be permitted without approval.
 
@@ -255,6 +255,14 @@ Warmplane is engineered in pure Rust with zero-cost abstractions:
 ---
 
 ## Changelog
+
+### v0.35.1 — Web UI state-machine hardening and reliability
+
+- **Explicit UI state machines.** Replaced scattered boolean flags, nullable fields, and DOM-encoded modes across the embedded Web UI with strict TypeScript discriminated unions (`AsyncState<T>`, `RequestGate`, `ActiveModal`, `ExecutionState`, `RecorderState`, `AliasFormState`, and `ToolPinsState`).
+- **Playground execution & cancellation fix.** Fixed a property-name mismatch in the Playground (`isExecutingCapability` → `isExecuting`) so the live executing indicator and **Cancel Operation** control work as intended, and added in-flight guards to resource reads, prompt renders, and batch pipelines.
+- **Focus-safe live updates & action locks.** Batched daemon refresh state updates, deferred background SSE re-renders while editing form inputs, switched the Action Feed 1-second countdown to in-place DOM updates, made Audit and Client Integrations search inputs focus-safe, and added per-item in-flight locks across Undo, Tasks, Approvals, and Policy controls.
+- **Unified modals & Escape dismissal.** Consolidated static, Batch Pipeline, and Audit Event modals under a single `ActiveModal` state machine with stale-response request gates and global `Escape` key dismissal.
+- **UI label alignment & cleanup.** Removed dead legacy approvals UI code, simplified Web UI copy and labels, added state-machine guidelines to `ui/AGENTS.md`, and aligned documentation references.
 
 ### v0.35.0 — Trust controls and OpenAPI integrations
 
