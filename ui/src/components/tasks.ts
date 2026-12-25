@@ -2,9 +2,10 @@ import { escapeHtml } from '../escape';
 import { AppState } from '../state';
 import { PendingApproval, TaskItem } from '../api';
 
-function renderApprovalActivity(approval: PendingApproval): string {
+function renderApprovalActivity(approval: PendingApproval, busy: ReadonlySet<string>): string {
   const receipt = approval.decision_receipt;
   const canDecide = approval.status === 'pending';
+  const isBusy = busy.has(`approval:${approval.id}`);
   const delivery = approval.receipt_delivery === 'delivered' ? 'Delivered'
     : approval.receipt_delivery === 'failed' ? 'Delivery failed'
     : 'No delivery recorded';
@@ -26,14 +27,14 @@ function renderApprovalActivity(approval: PendingApproval): string {
         </dl>
       </div>
       ${canDecide ? `
-        <button type="button" class="btn btn-primary" data-approval-choice="approve" data-approval-target="${escapeHtml(approval.id)}">Approve invocation</button>
-        <button type="button" class="btn btn-ghost" data-approval-choice="reject" data-approval-target="${escapeHtml(approval.id)}">Reject</button>
+        <button type="button" class="btn btn-primary" data-approval-choice="approve" data-approval-target="${escapeHtml(approval.id)}" ${isBusy ? 'disabled' : ''}>${isBusy ? 'Working…' : 'Approve invocation'}</button>
+        <button type="button" class="btn btn-ghost" data-approval-choice="reject" data-approval-target="${escapeHtml(approval.id)}" ${isBusy ? 'disabled' : ''}>Reject</button>
       ` : ''}
     </details>
   `;
 }
 
-function renderApprovalPanel(state: AppState): string {
+function renderApprovalPanel(state: AppState, busy: ReadonlySet<string>): string {
   return `
     <section class="bento-card" style="margin-bottom: 16px;">
       <h2 class="stat-label">Approval activity</h2>
@@ -45,7 +46,7 @@ function renderApprovalPanel(state: AppState): string {
         <button class="btn btn-ghost" type="submit">Load approvals</button>
       </form>
       <p class="tool-pin-feedback" role="status">${escapeHtml(state.approvalError ?? (state.approvals.length ? '' : 'No approval tickets are visible.'))}</p>
-      ${state.approvals.map(renderApprovalActivity).join('')}
+      ${state.approvals.map(a => renderApprovalActivity(a, busy)).join('')}
     </section>
     ${state.taskError ? `<p class="tool-pin-feedback" role="status">${escapeHtml(state.taskError)}</p>` : ''}
   `;
@@ -53,6 +54,7 @@ function renderApprovalPanel(state: AppState): string {
 
 export function renderTasks(state: AppState): string {
   const tasks = state.tasks || [];
+  const busy = new Set(state.busyActions);
   const filterStatus = state.taskFilterStatus || 'all';
 
   const inputRequired = tasks.filter(t => t.status === 'input_required');
@@ -196,11 +198,11 @@ export function renderTasks(state: AppState): string {
           </div>
 
           <div style="display: flex; align-items: center; gap: 8px;">
-            <button class="btn btn-danger" onclick="window.app.promptCancelTask('${escapeHtml(task.taskId)}')">
+            <button class="btn btn-danger" onclick="window.app.promptCancelTask('${escapeHtml(task.taskId)}')" ${busy.has(`task:${task.taskId}`) ? 'disabled' : ''}>
               ✕ Cancel Task
             </button>
-            <button class="btn btn-primary" onclick="window.app.submitTaskInputResponses('${escapeHtml(task.taskId)}')">
-              ✓ Submit &amp; Resume
+            <button class="btn btn-primary" onclick="window.app.submitTaskInputResponses('${escapeHtml(task.taskId)}')" ${busy.has(`task:${task.taskId}`) ? 'disabled' : ''}>
+              ${busy.has(`task:${task.taskId}`) ? 'Submitting…' : '✓ Submit & Resume'}
             </button>
           </div>
         </div>
@@ -277,7 +279,7 @@ export function renderTasks(state: AppState): string {
   }).join('');
 
   return `
-    ${renderApprovalPanel(state)}
+    ${renderApprovalPanel(state, busy)}
     <!-- Sub-header & Actions -->
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
       <div style="display: flex; align-items: center; gap: 10px;">

@@ -1,6 +1,7 @@
 import { escapeHtml } from '../escape';
-import { store } from '../state';
-import { api, AuditEventItem, VerificationReport } from '../api';
+import { AppState, store } from '../state';
+import { api, VerificationReport } from '../api';
+import { AsyncState } from '../machine';
 
 function verificationLabel(report: VerificationReport): string {
   if (!report.is_valid) {
@@ -15,36 +16,43 @@ function verificationLabel(report: VerificationReport): string {
   return `Retained records verified (${retainedCount} of ${report.total_records} events)`;
 }
 
-function renderVerificationBadge(report: VerificationReport | null): string {
-  if (!report) {
+function renderVerificationBadge(verification: AsyncState<VerificationReport>): string {
+  if (verification.status === 'idle') {
     return `
       <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" onclick="window.app.verifyAuditChain()">
         Verify Hash Chain
       </button>
     `;
   }
+  if (verification.status === 'loading') {
+    return `
+      <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px;" disabled>
+        Verifying…
+      </button>
+    `;
+  }
+  if (verification.status === 'error') {
+    return `
+      <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 11.5px; color: var(--red-400); border-color: rgba(239, 68, 68, 0.35);" onclick="window.app.verifyAuditChain()" title="${escapeHtml(verification.error)}">
+        Verification failed · Retry
+      </button>
+    `;
+  }
+  const report = verification.data;
   const rgb = report.is_valid ? '34, 197, 94' : '239, 68, 68';
   const color = report.is_valid ? 'var(--green-400)' : 'var(--red-400)';
   return `
     <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: rgba(${rgb}, 0.1); border: 1px solid rgba(${rgb}, 0.3); border-radius: var(--radius-sm); font-size: 11.5px; color: ${color};">
       <span style="font-weight: 600;">${verificationLabel(report)}</span>
+      <button class="btn btn-ghost" style="padding: 1px 6px; font-size: 10.5px; color: inherit;" onclick="window.app.verifyAuditChain()">Re-verify</button>
     </div>
   `;
 }
 
-export function renderAudit(): string {
-  const state = store.getState();
+export function renderAuditResultsSection(state: AppState): string {
   const events = state.auditEvents || [];
-  const stats = state.auditStats || { total_events: 0, by_status: { success: 0, failed: 0, denied: 0, intercepted: 0 } };
-  const verification = state.auditVerification;
   const filters = state.auditFilters;
   const totalMatched = state.auditTotal ?? events.length;
-  const selectedEvent = state.activeModal.kind === 'audit-event' ? state.activeModal.event : null;
-
-  // Derive known servers for server filter dropdown
-  const knownServers = Object.keys(state.config?.mcpServers || {});
-
-  // Pagination calculation
   const limit = filters.limit || 25;
   const offset = filters.offset || 0;
   const currentPage = Math.floor(offset / limit) + 1;
@@ -52,114 +60,6 @@ export function renderAudit(): string {
   const startItem = totalMatched === 0 ? 0 : offset + 1;
   const endItem = Math.min(offset + limit, totalMatched);
 
-  const exportCsvUrl = api.getAuditExportUrl(
-    {
-      actor_id: filters.search ? undefined : undefined,
-      server_id: filters.serverId !== 'all' ? filters.serverId : undefined,
-      event_type: filters.eventType !== 'all' ? filters.eventType : undefined,
-      status: filters.status !== 'all' ? filters.status : undefined,
-      search: filters.search.trim() ? filters.search.trim() : undefined,
-    },
-    'csv'
-  );
-
-  const exportJsonlUrl = api.getAuditExportUrl(
-    {
-      server_id: filters.serverId !== 'all' ? filters.serverId : undefined,
-      event_type: filters.eventType !== 'all' ? filters.eventType : undefined,
-      status: filters.status !== 'all' ? filters.status : undefined,
-      search: filters.search.trim() ? filters.search.trim() : undefined,
-    },
-    'jsonl'
-  );
-
-  const verificationBadge = renderVerificationBadge(verification);
-
-  // Filter toolbar HTML
-  const serverOptionsHtml = knownServers
-    .map(s => `<option value="${escapeHtml(s)}" ${filters.serverId === s ? 'selected' : ''}>${escapeHtml(s)}</option>`)
-    .join('');
-
-  const filterToolbarHtml = `
-    <div style="margin-bottom: 16px;">
-      <div style="display: grid; grid-template-columns: 2fr 1fr 1.2fr 1.2fr auto auto; gap: 10px; align-items: center;">
-        <!-- Full-text search input -->
-        <div>
-          <input 
-            type="text" 
-            id="audit-search-input" 
-            class="form-input" 
-            style="width: 100%; font-size: 12px; height: 32px;"
-            placeholder="Search trace, actor, capability, hash, error..." 
-            value="${escapeHtml(filters.search)}"
-            oninput="window.app.handleAuditSearchInput(this.value)"
-          />
-        </div>
-
-        <!-- Status Filter -->
-        <div>
-          <select 
-            class="form-input" 
-            style="width: 100%; font-size: 12px; height: 32px;"
-            onchange="window.app.handleAuditStatusFilter(this.value)"
-          >
-            <option value="all" ${filters.status === 'all' ? 'selected' : ''}>All Statuses</option>
-            <option value="success" ${filters.status === 'success' ? 'selected' : ''}>Success</option>
-            <option value="denied" ${filters.status === 'denied' ? 'selected' : ''}>Denied</option>
-            <option value="intercepted" ${filters.status === 'intercepted' ? 'selected' : ''}>Approval Intercept</option>
-            <option value="failed" ${filters.status === 'failed' ? 'selected' : ''}>Failed</option>
-            <option value="cancelled" ${filters.status === 'cancelled' ? 'selected' : ''}>Cancelled</option>
-          </select>
-        </div>
-
-        <!-- Event Type Filter -->
-        <div>
-          <select 
-            class="form-input" 
-            style="width: 100%; font-size: 12px; height: 32px;"
-            onchange="window.app.handleAuditEventTypeFilter(this.value)"
-          >
-            <option value="all" ${filters.eventType === 'all' ? 'selected' : ''}>All Event Types</option>
-            <option value="tool_execution" ${filters.eventType === 'tool_execution' ? 'selected' : ''}>Tool Execution</option>
-            <option value="tool_intercepted_hitl" ${filters.eventType === 'tool_intercepted_hitl' ? 'selected' : ''}>HITL Intercept</option>
-            <option value="approval_granted" ${filters.eventType === 'approval_granted' ? 'selected' : ''}>Approval Granted</option>
-            <option value="approval_rejected" ${filters.eventType === 'approval_rejected' ? 'selected' : ''}>Approval Rejected</option>
-            <option value="approval_expired" ${filters.eventType === 'approval_expired' ? 'selected' : ''}>Approval Expired</option>
-            <option value="policy_violation" ${filters.eventType === 'policy_violation' ? 'selected' : ''}>Policy Violation</option>
-            <option value="config_mutation" ${filters.eventType === 'config_mutation' ? 'selected' : ''}>Config Mutation</option>
-            <option value="sampling_call" ${filters.eventType === 'sampling_call' ? 'selected' : ''}>Sampling Call</option>
-            <option value="resource_access" ${filters.eventType === 'resource_access' ? 'selected' : ''}>Resource Access</option>
-          </select>
-        </div>
-
-        <!-- Server Filter -->
-        <div>
-          <select 
-            class="form-input" 
-            style="width: 100%; font-size: 12px; height: 32px;"
-            onchange="window.app.handleAuditServerFilter(this.value)"
-          >
-            <option value="all" ${filters.serverId === 'all' ? 'selected' : ''}>All MCP Servers</option>
-            ${serverOptionsHtml}
-          </select>
-        </div>
-
-        <!-- Clear Filters Button -->
-        <div>
-          <button 
-            class="btn btn-ghost" 
-            style="padding: 6px 12px; font-size: 11.5px; height: 32px;" 
-            onclick="window.app.clearAuditFilters()"
-            title="Reset all search queries and filters"
-          >
-            ✕ Reset
-          </button>
-        </div>
-      </div>
-    </div>
-  `;
-
-  // Pagination Toolbar HTML
   const paginationControlsHtml = `
     <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: rgba(18, 24, 38, 0.5); border-radius: var(--radius-md); border: 1px solid var(--border); margin-top: 16px;">
       <div style="font-size: 12px; color: var(--text-dim); display: flex; align-items: center; gap: 8px;">
@@ -290,6 +190,135 @@ export function renderAudit(): string {
     }).join('');
   }
 
+  return `
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+      <h2 style="font-size: 14px; font-weight: 600; color: var(--text-main);">Sequential Audit Ledger (SHA-256 Hash Chained)</h2>
+      <span style="font-size: 11.5px; color: var(--text-dim);">${events.length} events loaded on this page</span>
+    </div>
+    <div>
+      ${eventRowsHtml}
+    </div>
+    ${totalMatched > 0 ? paginationControlsHtml : ''}
+  `;
+}
+
+export function renderAudit(): string {
+  const state = store.getState();
+  const stats = state.auditStats || { total_events: 0, by_status: { success: 0, failed: 0, denied: 0, intercepted: 0 } };
+  const verification = state.auditVerification;
+  const filters = state.auditFilters;
+  const selectedEvent = state.activeModal.kind === 'audit-event' ? state.activeModal.event : null;
+
+  // Derive known servers for server filter dropdown
+  const knownServers = Object.keys(state.config?.mcpServers || {});
+
+  const exportCsvUrl = api.getAuditExportUrl(
+    {
+      actor_id: filters.search ? undefined : undefined,
+      server_id: filters.serverId !== 'all' ? filters.serverId : undefined,
+      event_type: filters.eventType !== 'all' ? filters.eventType : undefined,
+      status: filters.status !== 'all' ? filters.status : undefined,
+      search: filters.search.trim() ? filters.search.trim() : undefined,
+    },
+    'csv'
+  );
+
+  const exportJsonlUrl = api.getAuditExportUrl(
+    {
+      server_id: filters.serverId !== 'all' ? filters.serverId : undefined,
+      event_type: filters.eventType !== 'all' ? filters.eventType : undefined,
+      status: filters.status !== 'all' ? filters.status : undefined,
+      search: filters.search.trim() ? filters.search.trim() : undefined,
+    },
+    'jsonl'
+  );
+
+  const verificationBadge = renderVerificationBadge(verification);
+
+  // Filter toolbar HTML
+  const serverOptionsHtml = knownServers
+    .map(s => `<option value="${escapeHtml(s)}" ${filters.serverId === s ? 'selected' : ''}>${escapeHtml(s)}</option>`)
+    .join('');
+
+  const filterToolbarHtml = `
+    <div style="margin-bottom: 16px;">
+      <div style="display: grid; grid-template-columns: 2fr 1fr 1.2fr 1.2fr auto auto; gap: 10px; align-items: center;">
+        <!-- Full-text search input -->
+        <div>
+          <input 
+            type="text" 
+            id="audit-search-input" 
+            class="form-input" 
+            style="width: 100%; font-size: 12px; height: 32px;"
+            placeholder="Search trace, actor, capability, hash, error..." 
+            value="${escapeHtml(filters.search)}"
+            oninput="window.app.handleAuditSearchInput(this.value)"
+          />
+        </div>
+
+        <!-- Status Filter -->
+        <div>
+          <select 
+            class="form-input" 
+            style="width: 100%; font-size: 12px; height: 32px;"
+            onchange="window.app.handleAuditStatusFilter(this.value)"
+          >
+            <option value="all" ${filters.status === 'all' ? 'selected' : ''}>All Statuses</option>
+            <option value="success" ${filters.status === 'success' ? 'selected' : ''}>Success</option>
+            <option value="denied" ${filters.status === 'denied' ? 'selected' : ''}>Denied</option>
+            <option value="intercepted" ${filters.status === 'intercepted' ? 'selected' : ''}>Approval Intercept</option>
+            <option value="failed" ${filters.status === 'failed' ? 'selected' : ''}>Failed</option>
+            <option value="cancelled" ${filters.status === 'cancelled' ? 'selected' : ''}>Cancelled</option>
+          </select>
+        </div>
+
+        <!-- Event Type Filter -->
+        <div>
+          <select 
+            class="form-input" 
+            style="width: 100%; font-size: 12px; height: 32px;"
+            onchange="window.app.handleAuditEventTypeFilter(this.value)"
+          >
+            <option value="all" ${filters.eventType === 'all' ? 'selected' : ''}>All Event Types</option>
+            <option value="tool_execution" ${filters.eventType === 'tool_execution' ? 'selected' : ''}>Tool Execution</option>
+            <option value="tool_intercepted_hitl" ${filters.eventType === 'tool_intercepted_hitl' ? 'selected' : ''}>HITL Intercept</option>
+            <option value="approval_granted" ${filters.eventType === 'approval_granted' ? 'selected' : ''}>Approval Granted</option>
+            <option value="approval_rejected" ${filters.eventType === 'approval_rejected' ? 'selected' : ''}>Approval Rejected</option>
+            <option value="approval_expired" ${filters.eventType === 'approval_expired' ? 'selected' : ''}>Approval Expired</option>
+            <option value="policy_violation" ${filters.eventType === 'policy_violation' ? 'selected' : ''}>Policy Violation</option>
+            <option value="config_mutation" ${filters.eventType === 'config_mutation' ? 'selected' : ''}>Config Mutation</option>
+            <option value="sampling_call" ${filters.eventType === 'sampling_call' ? 'selected' : ''}>Sampling Call</option>
+            <option value="resource_access" ${filters.eventType === 'resource_access' ? 'selected' : ''}>Resource Access</option>
+          </select>
+        </div>
+
+        <!-- Server Filter -->
+        <div>
+          <select 
+            class="form-input" 
+            style="width: 100%; font-size: 12px; height: 32px;"
+            onchange="window.app.handleAuditServerFilter(this.value)"
+          >
+            <option value="all" ${filters.serverId === 'all' ? 'selected' : ''}>All MCP Servers</option>
+            ${serverOptionsHtml}
+          </select>
+        </div>
+
+        <!-- Clear Filters Button -->
+        <div>
+          <button 
+            class="btn btn-ghost" 
+            style="padding: 6px 12px; font-size: 11.5px; height: 32px;" 
+            onclick="window.app.clearAuditFilters()"
+            title="Reset all search queries and filters"
+          >
+            ✕ Reset
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
   // Detail Modal inspection dialog HTML
   let modalHtml = '';
   if (selectedEvent) {
@@ -401,19 +430,9 @@ export function renderAudit(): string {
     <!-- Search & Filter Toolbar -->
     ${filterToolbarHtml}
 
-    <!-- Event Timeline List Header -->
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-      <h2 style="font-size: 14px; font-weight: 600; color: var(--text-main);">Sequential Audit Ledger (SHA-256 Hash Chained)</h2>
-      <span style="font-size: 11.5px; color: var(--text-dim);">${events.length} events loaded on this page</span>
+    <div id="audit-results-region">
+      ${renderAuditResultsSection(state)}
     </div>
-
-    <!-- Event Rows -->
-    <div>
-      ${eventRowsHtml}
-    </div>
-
-    <!-- Pagination Footer -->
-    ${totalMatched > 0 ? paginationControlsHtml : ''}
 
     <!-- Modal Popup for Event Inspection -->
     ${modalHtml}

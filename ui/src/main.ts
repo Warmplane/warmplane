@@ -1,16 +1,16 @@
 import { bindReversibilityRecorder } from './components/reversibility-recorder';
 import { escapeHtml } from './escape';
 import { store, ActiveModal, BatchStepState, AppState, TabId } from './state';
-import { AuthState, RequestGate, asyncError, asyncLoading, asyncReady, isAsyncReady } from './machine';
+import { AuthState, RequestGate, asyncError, asyncIdle, asyncLoading, asyncReady, isAsyncReady } from './machine';
 import { api, apiError } from './api';
 import type { McpServerConfig, PolicyConfig, ReversibilityClass, ReversibilityConfig } from './api';
 import { readResultRules, readWebhook } from './components/trust-settings';
-import { renderOverview } from './components/overview';
-import { renderServers, serverConnection } from './components/servers';
+import { renderOverview, renderOverviewClientPills } from './components/overview';
+import { renderServers, renderServerClientRows, serverConnection } from './components/servers';
 import { renderPlayground, renderResourceList, renderPromptList, generateSampleArgsFromSchema } from './components/playground';
 import { renderTasks } from './components/tasks';
 import { renderUndoFeed } from './components/undo';
-import { renderAudit } from './components/audit';
+import { renderAudit, renderAuditResultsSection } from './components/audit';
 import { renderPolicy } from './components/policy';
 import { mountToolPinReview } from './components/tool-pins';
 import { getSavedAlias, renderAliasList, renderAliases } from './components/aliases';
@@ -43,7 +43,11 @@ class WarmplaneApp {
   private configGate = new RequestGate();
   private undoGate = new RequestGate();
   private modalGate = new RequestGate();
+  private auditGate = new RequestGate();
+  private auditVerifyGate = new RequestGate();
   private savingTrustPolicy = false;
+  private mutatingPolicy = false;
+  private testingWebhook = false;
   private backgroundRefreshDepth = 0;
   private pendingBackgroundRender = false;
 
@@ -73,8 +77,44 @@ class WarmplaneApp {
       this.render();
     });
     window.setInterval(() => {
-      if (store.getState().activeTab === 'undo') this.render();
+      this.tickUndoCountdowns();
     }, 1000);
+  }
+
+  private async withBusyAction(key: string, fn: () => Promise<void>) {
+    const current = store.getState().busyActions;
+    if (current.includes(key)) return;
+    store.setState({ busyActions: [...current, key] });
+    try {
+      await fn();
+    } finally {
+      store.setState({ busyActions: store.getState().busyActions.filter(k => k !== key) });
+    }
+  }
+
+  private tickUndoCountdowns() {
+    if (store.getState().activeTab !== 'undo') return;
+    const now = Date.now();
+    document.querySelectorAll<HTMLElement>('[data-undo-countdown]').forEach(card => {
+      const deadline = Number(card.dataset.deadlineMs || 0);
+      const total = Math.max(1, Number(card.dataset.totalSecs || 1));
+      const remaining = Math.max(0, Math.ceil((deadline - now) / 1000));
+      const label = card.querySelector<HTMLElement>('[data-countdown-label]');
+      const progress = card.querySelector<HTMLProgressElement>('progress');
+      if (label) {
+        label.textContent = card.dataset.undoCountdown === 'held'
+          ? `${remaining}s until release`
+          : (remaining > 0 ? `${remaining}s remaining` : 'Window expired');
+      }
+      if (progress) {
+        progress.value = Math.min(remaining, total);
+        progress.max = total;
+      }
+      if (remaining === 0) {
+        const btn = card.querySelector<HTMLButtonElement>('[data-undo-action="cancel-task"], [data-undo-action="execute"]');
+        if (btn) btn.disabled = true;
+      }
+    });
   }
 
   private readAuthState(): AuthState {
@@ -261,6 +301,13 @@ class WarmplaneApp {
 
       if (auditStatsRes && auditStatsRes.ok) {
         patch.auditStats = auditStatsRes;
+        if (
+          latest.auditVerification.status === 'ready' &&
+          latest.auditStats &&
+          auditStatsRes.total_events !== latest.auditStats.total_events
+        ) {
+          patch.auditVerification = asyncIdle();
+        }
       }
 
       store.setState(patch);
@@ -270,7 +317,8 @@ class WarmplaneApp {
     }
   }
 
-  async refreshAuditEvents() {
+  async refreshAuditEvents(patchResultsOnly = false) {
+    const token = this.auditGate.next();
     try {
       const state = store.getState();
       const filters = state.auditFilters;
@@ -285,15 +333,31 @@ class WarmplaneApp {
         }),
         api.getAuditStats()
       ]);
+      if (!this.auditGate.isCurrent(token)) return;
+      const latest = store.getState();
+      const patch: Partial<AppState> = {};
       if (auditEventsRes && Array.isArray(auditEventsRes.events)) {
-        store.setState({
-          auditEvents: auditEventsRes.events,
-          auditTotal: auditEventsRes.total ?? auditEventsRes.events.length,
-        });
+        patch.auditEvents = auditEventsRes.events;
+        patch.auditTotal = auditEventsRes.total ?? auditEventsRes.events.length;
       }
       if (auditStatsRes && auditStatsRes.ok) {
-        store.setState({ auditStats: auditStatsRes });
+        patch.auditStats = auditStatsRes;
+        if (
+          latest.auditVerification.status === 'ready' &&
+          latest.auditStats &&
+          auditStatsRes.total_events !== latest.auditStats.total_events
+        ) {
+          patch.auditVerification = asyncIdle();
+        }
       }
+      const searchFocused = patchResultsOnly && document.activeElement?.id === 'audit-search-input';
+      if (searchFocused) {
+        Object.assign(latest, patch);
+        const region = document.getElementById('audit-results-region');
+        if (region) region.innerHTML = renderAuditResultsSection(latest);
+        return;
+      }
+      store.setState(patch);
     } catch (e) {
       console.error('Failed to refresh audit events:', e);
     }
@@ -301,11 +365,10 @@ class WarmplaneApp {
 
   handleAuditSearchInput(val: string) {
     const state = store.getState();
-    const newFilters = { ...state.auditFilters, search: val, offset: 0 };
-    store.setState({ auditFilters: newFilters });
+    state.auditFilters = { ...state.auditFilters, search: val, offset: 0 };
     clearTimeout(this.auditSearchTimeout);
     this.auditSearchTimeout = setTimeout(() => {
-      this.refreshAuditEvents();
+      void this.refreshAuditEvents(true);
     }, 250);
   }
 
@@ -389,13 +452,22 @@ class WarmplaneApp {
   }
 
   async verifyAuditChain() {
+    if (store.getState().auditVerification.status === 'loading') return;
+    const token = this.auditVerifyGate.next();
+    store.setState({ auditVerification: asyncLoading() });
     try {
       const res = await api.verifyAuditChain();
+      if (!this.auditVerifyGate.isCurrent(token)) return;
       if (res && res.report) {
-        store.setState({ auditVerification: res.report });
+        store.setState({ auditVerification: asyncReady(res.report) });
+      } else {
+        store.setState({ auditVerification: asyncError('Verification report unavailable.') });
       }
     } catch (e) {
       console.error('Failed to verify audit chain:', e);
+      if (this.auditVerifyGate.isCurrent(token)) {
+        store.setState({ auditVerification: asyncError('Could not verify audit chain.') });
+      }
     }
   }
 
@@ -552,23 +624,29 @@ class WarmplaneApp {
 
   async executeUndo(undoId: string) {
     if (!confirm('Run the configured inverse for this action?')) return;
-    const response = await api.executeUndo(undoId);
-    if (!response.ok) alert(`Undo failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
-    await this.refreshUndo();
+    await this.withBusyAction(`undo:${undoId}`, async () => {
+      const response = await api.executeUndo(undoId);
+      if (!response.ok) alert(`Undo failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
+      await this.refreshUndo();
+    });
   }
 
   async rollbackWorkItem(workItemId: string) {
     if (!confirm('Run configured inverses for this work item in reverse order?')) return;
-    const response = await api.rollbackWorkItem(workItemId);
-    if (!response.ok) alert(`Rollback incomplete: ${response.error?.message || response.error?.code || 'One or more inverses failed'}`);
-    await this.refreshUndo();
+    await this.withBusyAction(`rollback:${workItemId}`, async () => {
+      const response = await api.rollbackWorkItem(workItemId);
+      if (!response.ok) alert(`Rollback incomplete: ${response.error?.message || response.error?.code || 'One or more inverses failed'}`);
+      await this.refreshUndo();
+    });
   }
 
   async cancelHeldTask(taskId: string) {
     if (!confirm('Cancel this send before it is released?')) return;
-    const response = await api.cancelTask(taskId, 'Cancelled from Action Feed', store.getState().activeProfile ?? undefined);
-    if (!response.ok) alert(`Cancellation failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
-    await this.refreshTasks();
+    await this.withBusyAction(`cancel-task:${taskId}`, async () => {
+      const response = await api.cancelTask(taskId, 'Cancelled from Action Feed', store.getState().activeProfile ?? undefined);
+      if (!response.ok) alert(`Cancellation failed: ${response.error?.message || response.error?.code || 'Request failed'}`);
+      await this.refreshTasks();
+    });
   }
 
   async testUndoContract(alias: string) {
@@ -844,16 +922,18 @@ class WarmplaneApp {
       }
     }
 
-    try {
-      const res = await api.updateTask(taskId, responses, store.getState().activeProfile ?? undefined);
-      if (res.ok) {
-        await Promise.all([this.refreshTasks(), this.refreshApprovals()]);
-      } else {
-        alert(`Task update failed: ${res.error?.message || res.error || 'Unknown error'}`);
+    await this.withBusyAction(`task:${taskId}`, async () => {
+      try {
+        const res = await api.updateTask(taskId, responses, store.getState().activeProfile ?? undefined);
+        if (res.ok) {
+          await Promise.all([this.refreshTasks(), this.refreshApprovals()]);
+        } else {
+          alert(`Task update failed: ${res.error?.message || res.error || 'Unknown error'}`);
+        }
+      } catch (e: any) {
+        alert(`Error updating task: ${e.message}`);
       }
-    } catch (e: any) {
-      alert(`Error updating task: ${e.message}`);
-    }
+    });
   }
 
   private readTaskApproval(taskId: string, k: string) {
@@ -885,16 +965,18 @@ class WarmplaneApp {
     const reason = prompt('Reason for cancelling task:');
     if (reason === null) return;
 
-    try {
-      const res = await api.cancelTask(taskId, reason || undefined, store.getState().activeProfile ?? undefined);
-      if (res.ok) {
-        await this.refreshTasks();
-      } else {
-        alert(`Task cancellation failed: ${res.error?.message || res.error || 'Unknown error'}`);
+    await this.withBusyAction(`task:${taskId}`, async () => {
+      try {
+        const res = await api.cancelTask(taskId, reason || undefined, store.getState().activeProfile ?? undefined);
+        if (res.ok) {
+          await this.refreshTasks();
+        } else {
+          alert(`Task cancellation failed: ${res.error?.message || res.error || 'Unknown error'}`);
+        }
+      } catch (e: any) {
+        alert(`Error cancelling task: ${e.message}`);
       }
-    } catch (e: any) {
-      alert(`Error cancelling task: ${e.message}`);
-    }
+    });
   }
 
   async openTaskInspectorModal(taskId: string) {
@@ -1079,25 +1161,29 @@ class WarmplaneApp {
       }
     }
 
-    const res = await api.approveTicket(id, modifiedArgs);
-    if (res.ok) {
-      await this.refreshApprovals();
-      await this.refreshTasks();
-    } else {
-      alert(`Approval failed: ${res.error?.message || 'Unknown error'}`);
-    }
+    await this.withBusyAction(`approval:${id}`, async () => {
+      const res = await api.approveTicket(id, modifiedArgs);
+      if (res.ok) {
+        await this.refreshApprovals();
+        await this.refreshTasks();
+      } else {
+        alert(`Approval failed: ${res.error?.message || 'Unknown error'}`);
+      }
+    });
   }
 
   async promptReject(id: string) {
     const reason = prompt('Reason for rejection (will be returned to the calling agent):');
     if (reason === null) return;
-    const res = await api.rejectTicket(id, reason);
-    if (res.ok) {
-      await this.refreshApprovals();
-      await this.refreshTasks();
-    } else {
-      alert(`Rejection failed: ${res.error?.message || 'Unknown error'}`);
-    }
+    await this.withBusyAction(`approval:${id}`, async () => {
+      const res = await api.rejectTicket(id, reason);
+      if (res.ok) {
+        await this.refreshApprovals();
+        await this.refreshTasks();
+      } else {
+        alert(`Rejection failed: ${res.error?.message || 'Unknown error'}`);
+      }
+    });
   }
 
   // Action Handlers
@@ -1136,11 +1222,13 @@ class WarmplaneApp {
 
   filterResources(query: string) {
     const state = store.getState();
+    state.playgroundFilters = { ...state.playgroundFilters, resources: query };
     this.filterCatalog(query, state.resources || [], 'uri', 'pg-res-list', items => renderResourceList(items, state.selectedResourceId, `No resources match "${query}"`));
   }
 
   filterPrompts(query: string) {
     const state = store.getState();
+    state.playgroundFilters = { ...state.playgroundFilters, prompts: query };
     this.filterCatalog(query, state.prompts || [], 'description', 'pg-prompt-list', items => renderPromptList(items, state.selectedPromptId, `No prompts match "${query}"`));
   }
 
@@ -1294,8 +1382,10 @@ class WarmplaneApp {
   }
 
   filterCapabilities(query: string) {
+    const state = store.getState();
+    state.playgroundFilters = { ...state.playgroundFilters, tools: query };
     const q = query.toLowerCase().trim();
-    const allCaps = store.getState().capabilities;
+    const allCaps = state.capabilities;
     const filtered = allCaps.filter(c => 
       c.id.toLowerCase().includes(q) ||
       (c.summary && c.summary.toLowerCase().includes(q)) ||
@@ -1325,6 +1415,7 @@ class WarmplaneApp {
 
   async executePlaygroundTool() {
     const state = store.getState();
+    if (state.toolExecution.status === 'running') return;
     const capId = state.selectedCapabilityId || (state.capabilities[0] ? state.capabilities[0].id : null);
     if (!capId) return;
 
@@ -1353,7 +1444,7 @@ class WarmplaneApp {
     }
 
     const opReqId = `op-${Date.now()}`;
-    store.setState({ isExecuting: true, activeRequestId: opReqId });
+    store.setState({ toolExecution: { status: 'running', requestId: opReqId, result: state.toolExecution.result } });
 
     const prof = state.activeProfile || undefined;
     const isAsync = state.playgroundAsyncTask || false;
@@ -1370,12 +1461,13 @@ class WarmplaneApp {
       }, prof);
 
       store.setState({
-        isExecuting: false,
-        activeRequestId: null,
-        executionResult: {
-          status: res.status,
-          durationMs: res.durationMs,
-          data: res.data
+        toolExecution: {
+          status: 'idle',
+          result: {
+            status: res.status,
+            durationMs: res.durationMs,
+            data: res.data
+          }
         }
       });
 
@@ -1392,20 +1484,21 @@ class WarmplaneApp {
       });
     } catch (e: any) {
       store.setState({
-        isExecuting: false,
-        activeRequestId: null,
-        executionResult: {
-          status: 500,
-          durationMs: 0,
-          data: { error: e.toString() }
+        toolExecution: {
+          status: 'idle',
+          result: {
+            status: 500,
+            durationMs: 0,
+            data: { error: e.toString() }
+          }
         }
       });
     }
   }
 
   async cancelActiveOperation() {
-    const state = store.getState();
-    const reqId = state.activeRequestId;
+    const exec = store.getState().toolExecution;
+    const reqId = exec.status === 'running' ? exec.requestId : undefined;
     if (reqId) {
       try {
         await api.cancelOperation(reqId);
@@ -1414,16 +1507,17 @@ class WarmplaneApp {
       }
     }
     store.setState({
-      isExecuting: false,
-      activeRequestId: null,
-      executionResult: {
-        status: 499,
-        durationMs: 0,
-        data: {
-          ok: false,
-          error: {
-            code: 'CANCELLED',
-            message: 'Operation cancelled by operator'
+      toolExecution: {
+        status: 'idle',
+        result: {
+          status: 499,
+          durationMs: 0,
+          data: {
+            ok: false,
+            error: {
+              code: 'CANCELLED',
+              message: 'Operation cancelled by operator'
+            }
           }
         }
       }
@@ -1548,37 +1642,48 @@ class WarmplaneApp {
       });
     }
 
+    if (state.toolExecution.status === 'running') return;
     this.closeModals();
+    store.setState({ toolExecution: { status: 'running', result: state.toolExecution.result } });
 
     const prof = state.activeProfile || undefined;
     try {
       const res = await api.batchCallCapabilities(formattedSteps, prof);
       store.setState({
-        executionResult: {
-          status: res.status,
-          durationMs: res.durationMs,
-          data: res.data
+        toolExecution: {
+          status: 'idle',
+          result: {
+            status: res.status,
+            durationMs: res.durationMs,
+            data: res.data
+          }
         }
       });
       store.addEventLog('POST', `/v1/tools/batch_call (${steps.length} steps)`, res.status === 200 ? '200 OK' : `HTTP ${res.status}`, `${res.durationMs.toFixed(1)}ms`);
     } catch (e: any) {
       store.setState({
-        executionResult: {
-          status: 500,
-          durationMs: 0,
-          data: { error: e.toString() }
+        toolExecution: {
+          status: 'idle',
+          result: {
+            status: 500,
+            durationMs: 0,
+            data: { error: e.toString() }
+          }
         }
       });
     }
   }
 
-  private async executeCatalogRequest(key: 'resourceReadResult' | 'promptGetResult', path: string, request: () => Promise<{ status: number; durationMs: number; data: any }>) {
+  private async executeCatalogRequest(key: 'resourceExecution' | 'promptExecution', path: string, request: () => Promise<{ status: number; durationMs: number; data: any }>) {
+    const current = store.getState()[key];
+    if (current.status === 'running') return;
+    store.setState({ [key]: { status: 'running', result: current.result } });
     try {
       const res = await request();
-      store.setState({ [key]: res });
+      store.setState({ [key]: { status: 'idle', result: res } });
       store.addEventLog('POST', path, res.status === 200 ? '200 OK' : `HTTP ${res.status}`, `${res.durationMs.toFixed(1)}ms`);
     } catch (error: any) {
-      store.setState({ [key]: { status: 500, durationMs: 0, data: { error: error.toString() } } });
+      store.setState({ [key]: { status: 'idle', result: { status: 500, durationMs: 0, data: { error: error.toString() } } } });
     }
   }
 
@@ -1597,7 +1702,7 @@ class WarmplaneApp {
     if (bytes && !isNaN(Number(bytes))) reqPayload['_truncate_bytes'] = Number(bytes);
 
     const prof = state.activeProfile || undefined;
-    await this.executeCatalogRequest('resourceReadResult', `/v1/resources/read → ${resId}`, () => api.readResource({
+    await this.executeCatalogRequest('resourceExecution', `/v1/resources/read → ${resId}`, () => api.readResource({
         resource_id: resId,
         input_responses: reqPayload
       }, prof));
@@ -1619,7 +1724,7 @@ class WarmplaneApp {
     });
 
     const prof = state.activeProfile || undefined;
-    await this.executeCatalogRequest('promptGetResult', `/v1/prompts/get → ${promptId}`, () => api.getPrompt({
+    await this.executeCatalogRequest('promptExecution', `/v1/prompts/get → ${promptId}`, () => api.getPrompt({
         prompt_id: promptId,
         arguments: args
       }, prof));
@@ -1671,25 +1776,31 @@ class WarmplaneApp {
     mutate: (rules: string[]) => string[],
     adding: boolean,
   ) {
-    const state = store.getState();
-    const profileName = state.activeProfile;
-    const profile = profileName ? state.config.profiles?.[profileName] : undefined;
-    const current = (profile ? profile.policy : state.config.policy) || {};
-    const rules = {
-      allow: [...(current.allow || [])], deny: [...(current.deny || [])],
-      redact: [...(current.redact_keys || current.redactKeys || [])],
-      requireApproval: [...(current.require_approval || current.requireApproval || [])],
-    };
-    rules[type] = mutate(rules[type]);
-    const policy = { ...current, allow: rules.allow, deny: rules.deny, redactKeys: rules.redact, requireApproval: rules.requireApproval };
-    const result = profile && profileName
-      ? await api.upsertProfile(profileName, profile.servers, profile.description, policy)
-      : await api.savePolicy({ ...policy, redact_keys: rules.redact, require_approval: rules.requireApproval });
-    if (!result.ok) {
-      const operation = adding ? (profile ? 'save profile policy rule' : 'save policy rule') : (profile ? 'update profile policy' : 'update policy');
-      alert(`Failed to ${operation}: ${result.error || 'Unknown error'}`);
+    if (this.mutatingPolicy) return;
+    this.mutatingPolicy = true;
+    try {
+      const state = store.getState();
+      const profileName = state.activeProfile;
+      const profile = profileName ? state.config.profiles?.[profileName] : undefined;
+      const current = (profile ? profile.policy : state.config.policy) || {};
+      const rules = {
+        allow: [...(current.allow || [])], deny: [...(current.deny || [])],
+        redact: [...(current.redact_keys || current.redactKeys || [])],
+        requireApproval: [...(current.require_approval || current.requireApproval || [])],
+      };
+      rules[type] = mutate(rules[type]);
+      const policy = { ...current, allow: rules.allow, deny: rules.deny, redactKeys: rules.redact, requireApproval: rules.requireApproval };
+      const result = profile && profileName
+        ? await api.upsertProfile(profileName, profile.servers, profile.description, policy)
+        : await api.savePolicy({ ...policy, redact_keys: rules.redact, require_approval: rules.requireApproval });
+      if (!result.ok) {
+        const operation = adding ? (profile ? 'save profile policy rule' : 'save policy rule') : (profile ? 'update profile policy' : 'update policy');
+        alert(`Failed to ${operation}: ${result.error || 'Unknown error'}`);
+      }
+      await this.refreshData();
+    } finally {
+      this.mutatingPolicy = false;
     }
-    await this.refreshData();
   }
 
   private renderPolicyView(main: HTMLElement) {
@@ -1751,11 +1862,17 @@ class WarmplaneApp {
   }
 
   async testWebhook() {
+    if (this.testingWebhook) return;
     const status = document.querySelector<HTMLElement>('#chatops-settings-form [role=status]');
     if (!status) return;
+    this.testingWebhook = true;
     status.textContent = 'Sending a test event to the saved destination…';
-    const result = await api.testWebhook().catch(() => ({ ok: false, error: 'Could not reach Warmplane.' }));
-    status.textContent = result.ok ? 'Test event sent.' : apiError(result, 'Test event could not be sent.');
+    try {
+      const result = await api.testWebhook().catch(() => ({ ok: false, error: 'Could not reach Warmplane.' }));
+      status.textContent = result.ok ? 'Test event sent.' : apiError(result, 'Test event could not be sent.');
+    } finally {
+      this.testingWebhook = false;
+    }
   }
 
   testPolicySandbox(id: string) {
@@ -2407,7 +2524,12 @@ class WarmplaneApp {
   }
 
   setClientSearchQuery(query: string) {
-    store.setState({ clientSearchQuery: query });
+    const state = store.getState();
+    state.clientSearchQuery = query;
+    const overviewGrid = document.getElementById('overview-clients-grid');
+    if (overviewGrid) overviewGrid.innerHTML = renderOverviewClientPills(state);
+    const serversList = document.getElementById('servers-clients-list');
+    if (serversList) serversList.innerHTML = renderServerClientRows(state);
   }
 
   async attachClient(clientId: string, explicitProfile?: string) {

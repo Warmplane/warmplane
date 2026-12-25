@@ -144,25 +144,34 @@ export function generateSampleArgsFromSchema(schema: any, onlyRequired: boolean 
 
 function renderToolsPlayground(state: any): string {
   const caps = state.capabilities || [];
+  const toolQuery = (state.playgroundFilters?.tools || '').trim();
+  const q = toolQuery.toLowerCase();
+  const visibleCaps = q
+    ? caps.filter((c: any) =>
+        c.id.toLowerCase().includes(q) ||
+        (c.summary && c.summary.toLowerCase().includes(q)) ||
+        (c.server && c.server.toLowerCase().includes(q)))
+    : caps;
   const selectedId = state.selectedCapabilityId || (caps.length > 0 ? caps[0].id : null);
   const selectedCap = caps.find((c: any) => c.id === selectedId);
   const selectedAlias = state.config.capabilityAliases?.[selectedId];
   const undoTestReady = typeof selectedAlias === 'object' && !!selectedAlias?.reversibility?.testTarget;
   const undoTestServer = typeof selectedAlias === 'object' ? selectedAlias?.reversibility?.testTarget?.server : undefined;
-  const isExecuting = state.isExecuting;
+  const isExecuting = state.toolExecution?.status === 'running';
+  const executionResult = state.toolExecution?.result ?? null;
   const capsHidden = state.capabilitiesHiddenByPolicy || 0;
   const activeProfName = state.activeProfile;
   const isProfileActive = !!(activeProfName && state.config.profiles?.[activeProfName]);
 
   let capListHtml = '';
-  if (caps.length === 0) {
+  if (visibleCaps.length === 0) {
     capListHtml = `
       <div style="padding: 24px 16px; text-align: center; color: var(--text-dim); font-size: 11.5px;">
-        No tools or capabilities discovered from connected servers.
+        ${q ? `No capabilities match "${escapeHtml(toolQuery)}"` : 'No tools or capabilities discovered from connected servers.'}
       </div>
     `;
   } else {
-    capListHtml = caps.map((c: any) => {
+    capListHtml = visibleCaps.map((c: any) => {
       const active = c.id === selectedId ? 'active' : '';
       return `
         <div class="cap-item ${active}" onclick="window.app.selectCapability('${escapeHtml(c.id)}')">
@@ -223,7 +232,7 @@ function renderToolsPlayground(state: any): string {
       <!-- Left Sidebar: Capabilities Catalog -->
       <div style="background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; overflow: hidden;">
         <div style="padding: 12px; border-bottom: 1px solid var(--border);">
-          <input type="text" class="form-input" placeholder="Search ${caps.length} capabilities..." oninput="window.app.filterCapabilities(this.value)">
+          <input type="text" class="form-input" placeholder="Search ${caps.length} capabilities..." value="${escapeHtml(toolQuery)}" oninput="window.app.filterCapabilities(this.value)">
         </div>
         <div style="flex: 1; overflow-y: auto; padding: 8px;" id="pg-cap-list">
           ${capListHtml}
@@ -346,21 +355,21 @@ function renderToolsPlayground(state: any): string {
           <div style="padding: 16px; background: var(--bg-app); display: flex; flex-direction: column; overflow: hidden;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
               <span style="font-size: 11px; font-weight: 600; color: var(--text-dim);">
-                ${state.executionResult && (state.executionResult.status === 202 || state.executionResult.data?.resultType === 'task') ? 'ASYNC TASK RESPONSE' : 'NORMALIZED EXECUTION ENVELOPE'}
+                ${executionResult && (executionResult.status === 202 || executionResult.data?.resultType === 'task') ? 'ASYNC TASK RESPONSE' : 'NORMALIZED EXECUTION ENVELOPE'}
               </span>
-              <span id="pg-status-badge" style="font-size: 11px; font-weight: 600; color: ${state.executionResult ? (state.executionResult.status === 200 ? 'var(--green-400)' : state.executionResult.status === 202 ? 'var(--amber-300)' : 'var(--red-400)') : 'var(--text-dim)'}; font-family: var(--ff-mono);">
-                ${state.executionResult ? `HTTP ${state.executionResult.status} · ${state.executionResult.durationMs.toFixed(1)}ms` : 'READY'}
+              <span id="pg-status-badge" style="font-size: 11px; font-weight: 600; color: ${executionResult ? (executionResult.status === 200 ? 'var(--green-400)' : executionResult.status === 202 ? 'var(--amber-300)' : 'var(--red-400)') : 'var(--text-dim)'}; font-family: var(--ff-mono);">
+                ${executionResult ? `HTTP ${executionResult.status} · ${executionResult.durationMs.toFixed(1)}ms` : 'READY'}
               </span>
             </div>
 
-            ${state.executionResult && (state.executionResult.status === 202 || state.executionResult.data?.resultType === 'task') ? `
+            ${executionResult && (executionResult.status === 202 || executionResult.data?.resultType === 'task') ? `
               <div style="margin-bottom: 12px; padding: 12px 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: var(--radius-sm); display: flex; justify-content: space-between; align-items: center;">
                 <div>
                   <div style="display: flex; align-items: center; gap: 8px;">
                     <span class="brand-badge" style="background: rgba(245, 158, 11, 0.2); color: var(--amber-300); border-color: rgba(245, 158, 11, 0.5);">
-                      ${escapeHtml(state.executionResult.data?.task?.status || state.executionResult.data?.status || 'TASK_CREATED').toUpperCase()}
+                      ${escapeHtml(executionResult.data?.task?.status || executionResult.data?.status || 'TASK_CREATED').toUpperCase()}
                     </span>
-                    <span style="font-family: var(--ff-mono); font-size: 12px; font-weight: 700; color: var(--text-main);">${escapeHtml(state.executionResult.data?.task?.taskId || state.executionResult.data?.taskId || '')}</span>
+                    <span style="font-family: var(--ff-mono); font-size: 12px; font-weight: 700; color: var(--text-main);">${escapeHtml(executionResult.data?.task?.taskId || executionResult.data?.taskId || '')}</span>
                   </div>
                   <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">
                     Execution suspended for Human-in-the-Loop approval or async resolution.
@@ -372,7 +381,7 @@ function renderToolsPlayground(state: any): string {
               </div>
             ` : ''}
 
-            <pre id="pg-response-json" style="flex: 1; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px; color: var(--amber-300); font-size: 11.5px; overflow-y: auto; margin: 0; white-space: pre-wrap; word-break: break-word;">${state.executionResult ? escapeHtml(JSON.stringify(state.executionResult.data, null, 2)) : '// Response envelope output will be formatted here'}</pre>
+            <pre id="pg-response-json" style="flex: 1; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px; color: var(--amber-300); font-size: 11.5px; overflow-y: auto; margin: 0; white-space: pre-wrap; word-break: break-word;">${executionResult ? escapeHtml(JSON.stringify(executionResult.data, null, 2)) : '// Response envelope output will be formatted here'}</pre>
           </div>
         </div>
       </div>
@@ -382,16 +391,22 @@ function renderToolsPlayground(state: any): string {
 
 function renderResourcesPlayground(state: any): string {
   const resources = state.resources || [];
+  const resQuery = (state.playgroundFilters?.resources || '').trim();
+  const q = resQuery.toLowerCase();
+  const visibleResources = q
+    ? resources.filter((r: any) => [r.id, r.name, r.uri, r.server].some(v => v && v.toLowerCase().includes(q)))
+    : resources;
   const resHidden = state.resourcesHiddenByPolicy || 0;
   const selectedId = state.selectedResourceId || (resources.length > 0 ? resources[0].id : null);
   const selectedRes = resources.find((r: any) => r.id === selectedId);
-  const result = state.resourceReadResult;
+  const isReading = state.resourceExecution?.status === 'running';
+  const result = state.resourceExecution?.result ?? null;
 
-  const resListHtml = renderResourceList(resources, selectedId, 'No resources exposed by connected MCP servers.');
+  const resListHtml = renderResourceList(visibleResources, selectedId, q ? `No resources match "${resQuery}"` : 'No resources exposed by connected MCP servers.');
 
   return `
     <div style="display: grid; grid-template-columns: 340px 1fr; gap: 16px; height: calc(100vh - 165px);">
-      ${renderCatalogSidebar(resources.length, resHidden, resListHtml, 'pg-res-list', 'filterResources', 'resource')}
+      ${renderCatalogSidebar(resources.length, resHidden, resListHtml, 'pg-res-list', 'filterResources', 'resource', resQuery)}
 
       <!-- Right Panel: Resource Content Reader & Metadata Inspector -->
       <div style="background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; overflow: hidden;">
@@ -404,9 +419,9 @@ function renderResourcesPlayground(state: any): string {
               ${escapeHtml(selectedRes ? selectedRes.uri : 'Select a resource from the list to read live content')}
             </div>
           </div>
-          <button class="btn btn-primary" onclick="window.app.executeReadResource()" ${selectedRes ? '' : 'disabled'}>
+          <button class="btn btn-primary" onclick="window.app.executeReadResource()" ${selectedRes && !isReading ? '' : 'disabled'}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-            Read Resource Content
+            ${isReading ? 'Reading…' : 'Read Resource Content'}
           </button>
         </div>
 
@@ -458,12 +473,18 @@ function renderResourcesPlayground(state: any): string {
 
 function renderPromptsPlayground(state: any): string {
   const prompts = state.prompts || [];
+  const promptQuery = (state.playgroundFilters?.prompts || '').trim();
+  const q = promptQuery.toLowerCase();
+  const visiblePrompts = q
+    ? prompts.filter((p: any) => [p.id, p.name, p.description, p.server].some(v => v && v.toLowerCase().includes(q)))
+    : prompts;
   const promptsHidden = state.promptsHiddenByPolicy || 0;
   const selectedId = state.selectedPromptId || (prompts.length > 0 ? prompts[0].id : null);
   const selectedPrompt = prompts.find((p: any) => p.id === selectedId);
-  const result = state.promptGetResult;
+  const isRendering = state.promptExecution?.status === 'running';
+  const result = state.promptExecution?.result ?? null;
 
-  const promptListHtml = renderPromptList(prompts, selectedId, 'No prompt templates registered by connected MCP servers.');
+  const promptListHtml = renderPromptList(visiblePrompts, selectedId, q ? `No prompts match "${promptQuery}"` : 'No prompt templates registered by connected MCP servers.');
 
   // Dynamic argument form fields
   let argumentFieldsHtml = '';
@@ -488,7 +509,7 @@ function renderPromptsPlayground(state: any): string {
 
   return `
     <div style="display: grid; grid-template-columns: 340px 1fr; gap: 16px; height: calc(100vh - 165px);">
-      ${renderCatalogSidebar(prompts.length, promptsHidden, promptListHtml, 'pg-prompt-list', 'filterPrompts', 'prompt')}
+      ${renderCatalogSidebar(prompts.length, promptsHidden, promptListHtml, 'pg-prompt-list', 'filterPrompts', 'prompt', promptQuery)}
 
       <!-- Right Panel: Prompt Parameter Binder & Message Envelope Preview -->
       <div style="background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; overflow: hidden;">
@@ -501,9 +522,9 @@ function renderPromptsPlayground(state: any): string {
               ${escapeHtml(selectedPrompt ? (selectedPrompt.description || selectedPrompt.title || 'Bind variables and render messages') : 'Select a prompt from the list to test')}
             </div>
           </div>
-          <button class="btn btn-primary" onclick="window.app.executeGetPrompt()" ${selectedPrompt ? '' : 'disabled'}>
+          <button class="btn btn-primary" onclick="window.app.executeGetPrompt()" ${selectedPrompt && !isRendering ? '' : 'disabled'}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-            Render Prompt Messages
+            ${isRendering ? 'Rendering…' : 'Render Prompt Messages'}
           </button>
         </div>
 
@@ -665,10 +686,10 @@ function catalogEmptyMessage(message: string): string {
   return `<div style="padding: 24px 16px; text-align: center; color: var(--text-dim); font-size: 11.5px;">${escapeHtml(message)}</div>`;
 }
 
-function renderCatalogSidebar(count: number, hidden: number, list: string, listId: string, filter: string, noun: string): string {
+function renderCatalogSidebar(count: number, hidden: number, list: string, listId: string, filter: string, noun: string, query = ''): string {
   return `<div style="background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; overflow: hidden;">
     <div style="padding: 12px; border-bottom: 1px solid var(--border);">
-      <input type="text" class="form-input" placeholder="Search ${count} ${noun}s..." oninput="window.app.${filter}(this.value)">
+      <input type="text" class="form-input" placeholder="Search ${count} ${noun}s..." value="${escapeHtml(query)}" oninput="window.app.${filter}(this.value)">
     </div>
     <div style="flex: 1; overflow-y: auto; padding: 8px;" id="${listId}">${list}</div>
     ${hidden > 0 ? `<div style="padding: 8px 12px; background: rgba(245, 158, 11, 0.08); border-top: 1px solid rgba(245, 158, 11, 0.2); font-size: 11px; color: var(--amber-300); display: flex; justify-content: space-between; align-items: center;">

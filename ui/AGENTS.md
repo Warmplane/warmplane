@@ -42,11 +42,25 @@ Always use the established design tokens and CSS utility classes:
 
 ---
 
+## ⚙️ State Machines & State Hygiene
+
+Avoid introducing **implicit state machines** (scattered booleans, parallel nullable fields, or mode inferred from DOM attributes/text):
+
+- **Model phases explicitly:** Represent multi-step workflows, forms, and async lifecycles with TypeScript discriminated unions so impossible states are unrepresentable at compile time.
+- **Use shared primitives (`ui/src/machine.ts`):**
+  - Use `AsyncState<T>` for loading/ready/error lifecycles instead of separate `*Loading` + `*Error` + `*Ready` flags.
+  - Use `RequestGate` to discard stale out-of-order async responses instead of ad-hoc integer counters.
+- **Single modal source of truth:** Route all modals through the `ActiveModal` union in `ui/src/state.ts` and `openModal()` / `closeModals()`. Do not toggle `.modal-backdrop.active` directly or add standalone modal booleans.
+- **Never encode mode in the DOM:** Do not infer `create` vs `edit` or prior selection state from `input.disabled`, `dataset.*`, hidden inputs, or button/header `textContent`.
+- **Protect focus & batch updates:** Combine related `store.setState(...)` calls into a single patch (or `store.batch()`). Do not trigger full `#app-main` `innerHTML` re-renders on every keystroke or periodic timer tick.
+
+---
+
 ## 🛠️ Build & Recompilation Workflow
 
 Whenever changes are made to files in `ui/`:
 
-Use Bun 1.4.4, matching `packageManager` and the CI/release workflows, so committed bundles reproduce the same minifier output.
+Use Bun 1.4.4+, matching `packageManager` and the CI/release workflows, so committed bundles reproduce the same minifier output.
 
 1. **Rebuild UI Bundle:**
    ```bash

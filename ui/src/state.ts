@@ -16,7 +16,23 @@ import {
   UndoEntrySummary,
   EcosystemSource,
 } from './api';
-import { AsyncState, AuthState, SseStatus, asyncLoading } from './machine';
+import { AsyncState, AuthState, SseStatus, asyncIdle, asyncLoading } from './machine';
+
+export interface PlaygroundResponse {
+  status: number;
+  durationMs: number;
+  data: any;
+}
+
+export type ExecutionState =
+  | { status: 'idle'; result: PlaygroundResponse | null }
+  | { status: 'running'; requestId?: string; result: PlaygroundResponse | null };
+
+export interface PlaygroundFilters {
+  tools: string;
+  resources: string;
+  prompts: string;
+}
 
 export type ActiveModal =
   | { kind: 'none' }
@@ -96,23 +112,23 @@ export interface AppState {
   auditTotal: number;
   auditFilters: AuditFiltersState;
   auditStats: AuditStats | null;
-  auditVerification: VerificationReport | null;
+  auditVerification: AsyncState<VerificationReport>;
   selectedCapabilityId: string | null;
   selectedResourceId: string | null;
   selectedPromptId: string | null;
   playgroundMode: 'tools' | 'resources' | 'prompts';
   playgroundArgs: Record<string, string>;
-  isExecuting: boolean;
+  playgroundFilters: PlaygroundFilters;
   playgroundAsyncTask: boolean;
-  activeRequestId: string | null;
+  toolExecution: ExecutionState;
+  resourceExecution: ExecutionState;
+  promptExecution: ExecutionState;
+  busyActions: string[];
   activeModal: ActiveModal;
   batchSteps: BatchStepState[];
   activeTab: TabId;
   activeProfile: string | null;
   eventLogs: Array<{ time: string; method: string; target: string; status: string; latency: string }>;
-  executionResult: { status: number; durationMs: number; data: any } | null;
-  resourceReadResult: { status: number; durationMs: number; data: any } | null;
-  promptGetResult: { status: number; durationMs: number; data: any } | null;
   metrics: {
     totalCatalogRequests: number;
     totalEtagHits: number;
@@ -165,15 +181,18 @@ class Store {
       offset: 0,
     },
     auditStats: null,
-    auditVerification: null,
+    auditVerification: asyncIdle(),
     selectedCapabilityId: null,
     selectedResourceId: null,
     selectedPromptId: null,
     playgroundMode: 'tools',
     playgroundArgs: {},
-    isExecuting: false,
+    playgroundFilters: { tools: '', resources: '', prompts: '' },
     playgroundAsyncTask: false,
-    activeRequestId: null,
+    toolExecution: { status: 'idle', result: null },
+    resourceExecution: { status: 'idle', result: null },
+    promptExecution: { status: 'idle', result: null },
+    busyActions: [],
     activeModal: { kind: 'none' },
     batchSteps: [
       { id: 'step_1', capability_id: '', argsJson: '{}', continue_on_error: false },
@@ -182,9 +201,6 @@ class Store {
     activeTab: 'overview',
     activeProfile: null,
     eventLogs: [],
-    executionResult: null,
-    resourceReadResult: null,
-    promptGetResult: null,
     metrics: {
       totalCatalogRequests: 0,
       totalEtagHits: 0,
