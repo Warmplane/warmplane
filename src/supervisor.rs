@@ -663,58 +663,6 @@ pub(crate) fn replace_mcp_capabilities(
     state.record_tool_catalog_events(server, catalog);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_backoff_calculation() {
-        assert_eq!(calculate_backoff_ms(1), 500);
-        assert_eq!(calculate_backoff_ms(2), 1000);
-        assert_eq!(calculate_backoff_ms(3), 2000);
-        assert_eq!(calculate_backoff_ms(4), 4000);
-        assert_eq!(calculate_backoff_ms(10), 30000);
-    }
-
-    #[test]
-    fn test_closed_error_detection() {
-        assert!(is_connection_closed_error("channel closed"));
-        assert!(is_connection_closed_error("Broken pipe (os error 32)"));
-        assert!(is_connection_closed_error("transport closed"));
-        assert!(is_connection_closed_error("connection refused"));
-        assert!(is_connection_closed_error(
-            "error sending request for url (http://localhost:8000/): connection reset by peer"
-        ));
-        assert!(is_connection_closed_error(
-            "HTTP status code: 502 Bad Gateway"
-        ));
-        assert!(!is_connection_closed_error("invalid params"));
-        assert!(!is_connection_closed_error("method not found"));
-    }
-
-    #[test]
-    fn test_derive_tool_signature() {
-        let schema1 = serde_json::json!({
-            "type": "object",
-            "properties": {
-                "query": { "type": "string" },
-                "repo": { "type": "string", "nullable": true },
-                "mode": { "type": "string" },
-                "top_k": { "type": "integer" }
-            },
-            "required": ["query"]
-        });
-        let sig1 = derive_tool_signature("semble.search", &schema1);
-        assert_eq!(sig1, "semble.search(query, [mode], [repo], [top_k])");
-
-        let schema_empty = serde_json::json!({
-            "type": "object"
-        });
-        let sig_empty = derive_tool_signature("test.ping", &schema_empty);
-        assert_eq!(sig_empty, "test.ping()");
-    }
-}
-
 #[derive(Clone, Copy)]
 enum SupervisorTransport {
     Stdio,
@@ -1342,4 +1290,56 @@ fn reject_unavailable_message(message: ServerMsg, transport: SupervisorTransport
     let _ = reply.send(Err(UpstreamCallError::Upstream(
         transport.restarting_message().to_owned(),
     )));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_backoff_calculation() {
+        assert_eq!(calculate_backoff_ms(1), 500);
+        assert_eq!(calculate_backoff_ms(2), 1000);
+        assert_eq!(calculate_backoff_ms(3), 2000);
+        assert_eq!(calculate_backoff_ms(4), 4000);
+        assert_eq!(calculate_backoff_ms(10), 30000);
+    }
+
+    #[test]
+    fn test_closed_error_detection() {
+        assert!(is_connection_closed_error("channel closed"));
+        assert!(is_connection_closed_error("Broken pipe (os error 32)"));
+        assert!(is_connection_closed_error("transport closed"));
+        assert!(is_connection_closed_error("connection refused"));
+        assert!(is_connection_closed_error(
+            "error sending request for url (http://localhost:8000/): connection reset by peer"
+        ));
+        assert!(is_connection_closed_error(
+            "HTTP status code: 502 Bad Gateway"
+        ));
+        assert!(!is_connection_closed_error("invalid params"));
+        assert!(!is_connection_closed_error("method not found"));
+    }
+
+    #[test]
+    fn test_derive_tool_signature() {
+        let schema1 = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "string" },
+                "repo": { "type": "string", "nullable": true },
+                "mode": { "type": "string" },
+                "top_k": { "type": "integer" }
+            },
+            "required": ["query"]
+        });
+        let sig1 = derive_tool_signature("semble.search", &schema1);
+        assert_eq!(sig1, "semble.search(query, [mode], [repo], [top_k])");
+
+        let schema_empty = serde_json::json!({
+            "type": "object"
+        });
+        let sig_empty = derive_tool_signature("test.ping", &schema_empty);
+        assert_eq!(sig_empty, "test.ping()");
+    }
 }
