@@ -3,7 +3,7 @@ import { escapeHtml } from './escape';
 import { store, BatchStepState, AppState, TabId } from './state';
 import { AuthState, RequestGate, asyncError, asyncLoading, asyncReady, isAsyncReady } from './machine';
 import { api, apiError } from './api';
-import type { McpServerConfig, PolicyConfig, ReversibilityConfig } from './api';
+import type { McpServerConfig, PolicyConfig, ReversibilityClass, ReversibilityConfig } from './api';
 import { readResultRules, readWebhook } from './components/trust-settings';
 import { renderOverview } from './components/overview';
 import { renderServers, serverConnection } from './components/servers';
@@ -14,7 +14,7 @@ import { renderAudit } from './components/audit';
 import { renderPolicy } from './components/policy';
 import { mountToolPinReview } from './components/tool-pins';
 import { getSavedAlias, renderAliasList, renderAliases } from './components/aliases';
-import type { AliasKind, AliasTestStatus } from './components/aliases';
+import type { AliasFormState, AliasKind, AliasTestStatus } from './components/aliases';
 import { bindCapabilityAutocomplete, closeCapabilitySuggestions } from './components/capability-autocomplete';
 import { renderProfiles } from './components/profiles';
 import { renderSecrets } from './components/secrets';
@@ -452,7 +452,6 @@ class WarmplaneApp {
   private async setTrustAccess(token: string) {
     this.configGate.invalidate();
     api.setTrustToken(token);
-    document.getElementById('tool-pins-panel')?.remove();
     store.setState({
       auth: this.readAuthState(),
       config: { mcpServers: {} },
@@ -2449,8 +2448,46 @@ class WarmplaneApp {
 
   private aliasStudio?: HTMLDivElement;
   private aliasListMarkup = '';
-  private aliasSaving = false;
+  private aliasForm: AliasFormState = {
+    mode: { kind: 'create' },
+    aliasKind: 'tool',
+    reversibilityClass: '',
+    saving: false,
+    error: '',
+  };
   private aliasTests = new Map<string, AliasTestStatus>();
+
+  private syncAliasFormChrome() {
+    const form = this.aliasStudio?.querySelector<HTMLFormElement>('#alias-form');
+    if (!form) return;
+    const titleEl = form.querySelector<HTMLElement>('#alias-form-title');
+    const saveBtn = form.querySelector<HTMLButtonElement>('#alias-save-btn');
+    const ptContainer = form.querySelector<HTMLElement>('#alias-passthrough-container');
+    const reversibilityEditor = form.querySelector<HTMLElement>('#reversibility-editor');
+    const errorEl = form.querySelector<HTMLElement>('#alias-form-error');
+
+    if (titleEl) {
+      titleEl.textContent = this.aliasForm.mode.kind === 'edit'
+        ? `Edit alias ${this.aliasForm.mode.name}`
+        : 'Create New Alias';
+    }
+    if (saveBtn) {
+      saveBtn.textContent = this.aliasForm.saving
+        ? 'Saving…'
+        : this.aliasForm.mode.kind === 'edit' ? 'Update' : 'Save';
+    }
+    form.inert = this.aliasForm.saving;
+    if (this.aliasForm.saving) form.setAttribute('aria-busy', 'true');
+    else form.removeAttribute('aria-busy');
+
+    const isTool = this.aliasForm.aliasKind === 'tool';
+    if (ptContainer) ptContainer.style.display = isTool ? 'flex' : 'none';
+    if (reversibilityEditor) reversibilityEditor.hidden = !isTool;
+    if (errorEl) {
+      errorEl.textContent = this.aliasForm.error;
+      errorEl.hidden = !this.aliasForm.error;
+    }
+  }
 
   private renderAliasStudio(main: HTMLElement) {
     if (!this.aliasStudio) {
@@ -2506,21 +2543,21 @@ class WarmplaneApp {
     if (aliasName === undefined || (aliasKind !== 'tool' && aliasKind !== 'resource' && aliasKind !== 'prompt')) return;
     if (aliasAction === 'test') {
       void this.testSavedAlias(aliasName);
-    } else if (!this.aliasSaving && aliasAction === 'edit') {
+    } else if (!this.aliasForm.saving && aliasAction === 'edit') {
       this.startEditAlias(aliasKind, aliasName);
-    } else if (!this.aliasSaving && aliasAction === 'delete') {
+    } else if (!this.aliasForm.saving && aliasAction === 'delete') {
       void this.deleteAlias(aliasKind, aliasName);
     }
   }
 
   private async testSavedAlias(name: string) {
-    if (this.aliasTests.get(name)?.running) return;
+    if (this.aliasTests.get(name)?.status === 'running') return;
     const alias = getSavedAlias('tool', name);
     const server = typeof alias === 'object' ? alias.reversibility?.testTarget?.server : undefined;
     if (!server || !confirm(`Run the saved contract for "${name}" on test server "${server}"?`)) return;
 
     const savedAlias = JSON.stringify(alias);
-    this.aliasTests.set(name, { savedAlias, running: true, message: `Running on ${server}…` });
+    this.aliasTests.set(name, { status: 'running', savedAlias, message: `Running on ${server}…` });
     this.refreshAliasList();
     try {
       const { ok, result, error } = await api.testUndoContract(name);
@@ -2528,9 +2565,9 @@ class WarmplaneApp {
       const message = passed
         ? `Passed on ${result.test_server}. The final state matched the snapshot.`
         : `Test failed. ${error?.message || result?.error_code || 'The final state did not match the snapshot.'}`;
-      this.aliasTests.set(name, { savedAlias, running: false, message, failed: !passed });
+      this.aliasTests.set(name, { status: passed ? 'passed' : 'failed', savedAlias, message });
     } catch {
-      this.aliasTests.set(name, { savedAlias, running: false, message: 'Could not run the test. Check the connection and try again.', failed: true });
+      this.aliasTests.set(name, { status: 'failed', savedAlias, message: 'Could not run the test. Check the connection and try again.' });
     }
     this.refreshAliasList();
   }
@@ -2545,78 +2582,74 @@ class WarmplaneApp {
     const targetInput = document.getElementById('alias-target') as HTMLInputElement;
     const summaryInput = document.getElementById('alias-summary') as HTMLInputElement;
     const ptCheckbox = document.getElementById('alias-passthrough') as HTMLInputElement;
-    const ptContainer = document.getElementById('alias-passthrough-container');
-    const titleEl = document.getElementById('alias-form-title');
-    const saveBtn = document.getElementById('alias-save-btn');
 
     if (kindSelect) kindSelect.value = kind;
     if (nameInput) nameInput.value = name;
     if (targetInput) targetInput.value = typeof alias === 'string' ? alias : alias.target;
     if (summaryInput) summaryInput.value = details?.summary ?? '';
     if (ptCheckbox) ptCheckbox.checked = !!details?.passthrough;
-    if (ptContainer) ptContainer.style.display = kind === 'tool' ? 'flex' : 'none';
-    const reversibilityEditor = document.getElementById('reversibility-editor');
-    if (reversibilityEditor) reversibilityEditor.hidden = kind !== 'tool';
-    this.loadReversibilityEditor(kind === 'tool' ? details?.reversibility : undefined);
-    this.showAliasFormError('');
 
-    if (titleEl) {
-      titleEl.textContent = `Edit alias ${name}`;
-    }
-    if (saveBtn) saveBtn.textContent = 'Update';
+    this.aliasForm = {
+      ...this.aliasForm,
+      mode: { kind: 'edit', name },
+      aliasKind: kind,
+      error: '',
+    };
+    this.loadReversibilityEditor(kind === 'tool' ? details?.reversibility : undefined);
+    this.syncAliasFormChrome();
 
     nameInput?.focus();
     nameInput?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   resetAliasForm() {
-    if (this.aliasSaving) return;
+    if (this.aliasForm.saving) return;
+    const form = this.aliasStudio?.querySelector<HTMLFormElement>('#alias-form');
     const kindSelect = document.getElementById('alias-kind') as HTMLSelectElement;
     const nameInput = document.getElementById('alias-name') as HTMLInputElement;
     const targetInput = document.getElementById('alias-target') as HTMLInputElement;
     const summaryInput = document.getElementById('alias-summary') as HTMLInputElement;
     const ptCheckbox = document.getElementById('alias-passthrough') as HTMLInputElement;
-    const ptContainer = document.getElementById('alias-passthrough-container');
-    const titleEl = document.getElementById('alias-form-title');
-    const saveBtn = document.getElementById('alias-save-btn');
 
     if (kindSelect) kindSelect.value = 'tool';
     if (nameInput) nameInput.value = '';
     if (targetInput) targetInput.value = '';
     if (summaryInput) summaryInput.value = '';
     if (ptCheckbox) ptCheckbox.checked = false;
-    if (ptContainer) ptContainer.style.display = 'flex';
 
-    if (titleEl) titleEl.textContent = 'Create New Alias';
-    if (saveBtn) saveBtn.textContent = 'Save';
-    const reversibilityEditor = document.getElementById('reversibility-editor');
-    if (reversibilityEditor) reversibilityEditor.hidden = false;
+    this.aliasForm = {
+      mode: { kind: 'create' },
+      aliasKind: 'tool',
+      reversibilityClass: '',
+      saving: false,
+      error: '',
+    };
     this.loadReversibilityEditor(undefined);
     this.clearAliasFieldErrors();
     document.querySelectorAll<HTMLInputElement>('#alias-form [role="combobox"]').forEach(closeCapabilitySuggestions);
-    this.showAliasFormError('');
+    form?.dispatchEvent(new CustomEvent('alias-form-reset'));
+    this.syncAliasFormChrome();
   }
 
   updateAliasKind(kind: string) {
-    const passthrough = document.getElementById('alias-passthrough-container');
-    if (passthrough) passthrough.style.display = kind === 'tool' ? 'flex' : 'none';
-    const editor = document.getElementById('reversibility-editor');
-    if (editor) editor.hidden = kind !== 'tool';
+    const nextKind: AliasKind = kind === 'resource' || kind === 'prompt' ? kind : 'tool';
+    this.aliasForm = { ...this.aliasForm, aliasKind: nextKind };
+    this.syncAliasFormChrome();
     this.clearAliasFieldErrors(true);
   }
 
   updateReversibilityEditor() {
     const classSelect = document.getElementById('reversibility-class') as HTMLSelectElement | null;
     if (!classSelect) return;
-    const previous = classSelect.dataset.previousClass || '';
-    const current = classSelect.value;
+    const previous = this.aliasForm.reversibilityClass;
+    const current = (classSelect.value || '') as '' | ReversibilityClass;
     if (previous !== current) {
       if (previous === 'delayable' && current !== 'delayable') this.setInputValue('hold-window-secs', '');
       if (previous === 'compensable' && current !== 'compensable') this.setInputValue('daily-limit', '');
       const wasUndoClass = previous === 'reversible' || previous === 'compensable';
       const isUndoClass = current === 'reversible' || current === 'compensable';
       if (wasUndoClass && !isUndoClass) this.clearUndoContractFields();
-      classSelect.dataset.previousClass = current;
+      this.aliasForm = { ...this.aliasForm, reversibilityClass: current };
     }
 
     document.querySelectorAll<HTMLElement>('[data-reversibility-class]').forEach(section => {
@@ -2645,8 +2678,9 @@ class WarmplaneApp {
   private loadReversibilityEditor(contract?: ReversibilityConfig) {
     const classSelect = document.getElementById('reversibility-class') as HTMLSelectElement | null;
     if (!classSelect) return;
-    classSelect.value = contract?.class || '';
-    classSelect.dataset.previousClass = classSelect.value;
+    const nextClass = (contract?.class || '') as '' | ReversibilityClass;
+    classSelect.value = nextClass;
+    this.aliasForm = { ...this.aliasForm, reversibilityClass: nextClass };
     this.setInputValue('hold-window-secs', contract?.holdWindowSecs?.toString() || '');
     this.setInputValue('ttl-secs', contract?.ttlSecs?.toString() || '');
     this.setInputValue('daily-limit', contract?.dailyLimit?.toString() || '');
@@ -2696,10 +2730,8 @@ class WarmplaneApp {
   }
 
   private showAliasFormError(message: string) {
-    const error = this.aliasStudio?.querySelector<HTMLElement>('#alias-form-error');
-    if (!error) return;
-    error.textContent = message;
-    error.hidden = !message;
+    this.aliasForm = { ...this.aliasForm, error: message };
+    this.syncAliasFormChrome();
   }
 
   private updateAliasFieldError(field: HTMLElement, message?: string) {
@@ -2741,7 +2773,7 @@ class WarmplaneApp {
 
   private validateAliasField(event: Event, onlyInvalid = false) {
     const field = event.target;
-    if (this.aliasSaving || !(field instanceof HTMLElement) || !field.id || field.closest('[hidden]')) return;
+    if (this.aliasForm.saving || !(field instanceof HTMLElement) || !field.id || field.closest('[hidden]')) return;
     if (onlyInvalid && !field.hasAttribute('aria-invalid')) return;
     this.updateAliasFieldError(field, this.readAliasFields().errors.get(field.id));
   }
@@ -2849,8 +2881,8 @@ class WarmplaneApp {
 
   private async createAlias() {
     const form = document.getElementById('alias-form') as HTMLFormElement | null;
-    if (!form || this.aliasSaving) return;
-    const kind = (document.getElementById('alias-kind') as HTMLSelectElement)?.value;
+    if (!form || this.aliasForm.saving) return;
+    const kind = this.aliasForm.aliasKind;
     const name = (document.getElementById('alias-name') as HTMLInputElement)?.value.trim();
     const target = (document.getElementById('alias-target') as HTMLInputElement)?.value.trim();
     const summary = (document.getElementById('alias-summary') as HTMLInputElement)?.value.trim() || undefined;
@@ -2875,15 +2907,11 @@ class WarmplaneApp {
       if (!proceed) return;
     }
 
-    const saved = getSavedAlias(kind as AliasKind, name);
+    const saved = getSavedAlias(kind, name);
     const description = typeof saved === 'object' ? saved.description : undefined;
-    const saveButton = form.querySelector<HTMLButtonElement>('#alias-save-btn');
-    const saveLabel = saveButton?.textContent ?? 'Save';
     form.querySelectorAll<HTMLInputElement>('[role="combobox"]').forEach(closeCapabilitySuggestions);
-    this.aliasSaving = true;
-    form.inert = true;
-    form.setAttribute('aria-busy', 'true');
-    if (saveButton) saveButton.textContent = 'Saving…';
+    this.aliasForm = { ...this.aliasForm, saving: true, error: '' };
+    this.syncAliasFormChrome();
     try {
       const result = await api.updateAlias(kind, name, target, summary, description, passthrough, contract);
       if (!result.ok) {
@@ -2894,10 +2922,8 @@ class WarmplaneApp {
       this.showAliasFormError(error?.message || 'Alias configuration could not be saved.');
       return;
     } finally {
-      this.aliasSaving = false;
-      form.inert = false;
-      form.removeAttribute('aria-busy');
-      if (saveButton) saveButton.textContent = saveLabel;
+      this.aliasForm = { ...this.aliasForm, saving: false };
+      this.syncAliasFormChrome();
     }
     if (form.isConnected) this.resetAliasForm();
     else this.aliasStudio = undefined;
