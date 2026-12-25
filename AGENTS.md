@@ -45,7 +45,8 @@ Run these commands to verify your work before pushing or creating a PR (matching
 * **Lint:** `cargo clippy --all-targets --all-features -- -D warnings` (Treat all warnings as errors across all targets/tests/benchmarks).
 * **Test:** `cargo test --all-targets` (Ensure all integration and unit tests pass).
 * **Check:** `cargo check --all-targets` (Fast syntax/type checking).
-* **Web UI Bundle:** `cd ui && bun install --frozen-lockfile && bun run typecheck && bun run build && cd .. && git diff --exit-code ui/dist/index.html` (Ensure Web UI bundle is built and committed).
+* **Web UI Bundle:** Use the **exact** Bun version pinned in `ui/package.json` (`packageManager`) and `.github/workflows/ci.yml` (`bun-version`), then run `cd ui && bun install --frozen-lockfile && bun run typecheck && bun run build && cd .. && git diff --exit-code ui/dist/index.html` (ensure the committed Web UI bundle matches CI byte-for-byte).
+* **Security Audit:** `cargo audit` (verify no unpatched `RUSTSEC` advisories in `Cargo.lock`).
 * **Guideline Compliance:** Verify `// Rust guideline compliant YYYY-MM-DD` exists at the top of every `.rs` file in `src/`.
 
 ## 💻 Code Style Guidelines

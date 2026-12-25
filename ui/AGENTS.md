@@ -60,13 +60,19 @@ Avoid introducing **implicit state machines** (scattered booleans, parallel null
 
 Whenever changes are made to files in `ui/`:
 
-Use Bun 1.4.4+, matching `packageManager` and the CI/release workflows, so committed bundles reproduce the same minifier output.
+Use the **exact** Bun version pinned in `ui/package.json` (`packageManager`, currently `1.5.0`) and `.github/workflows/ci.yml` (`bun-version`). Do not use a different Bun version when committing `ui/dist/index.html` — minifier output changes across Bun versions and CI enforces byte-for-byte reproducibility via `git diff --exit-code ui/dist/index.html`. If upgrading Bun locally, update `packageManager`, `.github/workflows/ci.yml`, `.github/workflows/release-artifacts.yml`, and this file together, then rebuild and commit `ui/dist/`.
 
-1. **Rebuild UI Bundle:**
+1. **Typecheck & Rebuild UI Bundle:**
    ```bash
-   cd ui && bun run build && bun run ./build.ts
+   cd ui && bun install --frozen-lockfile && bun run typecheck && bun run build && cd ..
    ```
-2. **Recompile Rust Daemon:**
+   (Note: `bun run build` already runs `bun build` and `bun run ./build.ts`.)
+2. **Verify Bundle Sync (matches CI):**
+   ```bash
+   git status --short ui/dist/index.html
+   ```
+   Commit the updated `ui/dist/index.html` (and `ui/dist/bundle.js`) so `git diff --exit-code ui/dist/index.html` exits 0 after a clean `bun run build`.
+3. **Recompile Rust Daemon:**
    The Rust binary embeds `ui/dist/index.html` at compile time. Rebuild to test:
    ```bash
    cargo build
