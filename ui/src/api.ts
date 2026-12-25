@@ -568,6 +568,10 @@ export class WarmplaneClient {
     return !!this.trustToken;
   }
 
+  hasApprovalToken(): boolean {
+    return !!this.approvalToken;
+  }
+
   private headers(token: string, jsonBody = false, profile?: string): Headers {
     const headers = new Headers();
     if (token) headers.set('Authorization', `Bearer ${token}`);

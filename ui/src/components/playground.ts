@@ -149,7 +149,7 @@ function renderToolsPlayground(state: any): string {
   const selectedAlias = state.config.capabilityAliases?.[selectedId];
   const undoTestReady = typeof selectedAlias === 'object' && !!selectedAlias?.reversibility?.testTarget;
   const undoTestServer = typeof selectedAlias === 'object' ? selectedAlias?.reversibility?.testTarget?.server : undefined;
-  const isExecuting = state.isExecutingCapability;
+  const isExecuting = state.isExecuting;
   const capsHidden = state.capabilitiesHiddenByPolicy || 0;
   const activeProfName = state.activeProfile;
   const isProfileActive = !!(activeProfName && state.config.profiles?.[activeProfName]);

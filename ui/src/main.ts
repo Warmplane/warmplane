@@ -1,6 +1,7 @@
 import { bindReversibilityRecorder } from './components/reversibility-recorder';
 import { escapeHtml } from './escape';
-import { store, BatchStepState, AppState } from './state';
+import { store, BatchStepState, AppState, TabId } from './state';
+import { AuthState, RequestGate, asyncError, asyncLoading, asyncReady, isAsyncReady } from './machine';
 import { api, apiError } from './api';
 import type { McpServerConfig, PolicyConfig, ReversibilityConfig } from './api';
 import { readResultRules, readWebhook } from './components/trust-settings';
@@ -29,10 +30,13 @@ class WarmplaneApp {
   private activeTemplateFilter: string = '';
   private selectedTemplate: ServerTemplate | null = null;
   private pendingClientId: string | null = null;
-  private taskRefresh = 0;
-  private approvalRefresh = 0;
-  private configIdentity = 0;
+  private taskGate = new RequestGate();
+  private approvalGate = new RequestGate();
+  private configGate = new RequestGate();
+  private undoGate = new RequestGate();
   private savingTrustPolicy = false;
+  private backgroundRefreshDepth = 0;
+  private pendingBackgroundRender = false;
 
   async init() {
     const port = window.location.port ? `:${window.location.port}` : '';
@@ -43,14 +47,56 @@ class WarmplaneApp {
     this.initSSE();
     this.bindUndoFeedActions();
     this.bindApprovalActions();
+    this.bindBackgroundRenderFlush();
     this.render();
 
     store.subscribe(() => {
+      if (this.backgroundRefreshDepth > 0 && this.isEditingMainForm()) {
+        this.pendingBackgroundRender = true;
+        return;
+      }
+      this.pendingBackgroundRender = false;
       this.render();
     });
     window.setInterval(() => {
       if (store.getState().activeTab === 'undo') this.render();
     }, 1000);
+  }
+
+  private readAuthState(): AuthState {
+    return {
+      trustAdmin: api.hasTrustToken(),
+      approvalOperator: api.hasApprovalToken(),
+    };
+  }
+
+  private isEditingMainForm(): boolean {
+    const mainEl = document.getElementById('app-main');
+    const active = document.activeElement;
+    if (!mainEl || !(active instanceof HTMLElement) || !mainEl.contains(active)) return false;
+    return active.matches('input, textarea, select, [contenteditable="true"]');
+  }
+
+  private bindBackgroundRenderFlush() {
+    const mainEl = document.getElementById('app-main');
+    mainEl?.addEventListener('focusout', () => {
+      if (!this.pendingBackgroundRender) return;
+      queueMicrotask(() => {
+        if (this.pendingBackgroundRender && !this.isEditingMainForm()) {
+          this.pendingBackgroundRender = false;
+          this.render();
+        }
+      });
+    });
+  }
+
+  private async runBackgroundRefresh(task: () => Promise<void>) {
+    this.backgroundRefreshDepth++;
+    try {
+      await task();
+    } finally {
+      this.backgroundRefreshDepth--;
+    }
   }
 
   private auditSearchTimeout: any = null;
@@ -91,10 +137,10 @@ class WarmplaneApp {
       event.preventDefault();
       const token = event.target.querySelector<HTMLInputElement>('#approval-operator-token');
       if (token?.value.trim()) {
-        this.configIdentity++;
+        this.configGate.invalidate();
         api.setApprovalToken(token.value.trim());
         token.value = '';
-        store.setState({ approvals: [], tasks: [], approvalError: null, taskError: null });
+        store.setState({ auth: this.readAuthState(), approvals: [], tasks: [], approvalError: null, taskError: null });
         void this.refreshData();
       } else {
         void Promise.all([this.refreshApprovals(), this.refreshTasks()]);
@@ -113,7 +159,7 @@ class WarmplaneApp {
   async refreshData() {
     try {
       const state = store.getState();
-      const identity = this.configIdentity;
+      const identity = this.configGate.current();
       const filters = state.auditFilters;
       const prof = state.activeProfile || undefined;
       const [configRes, capsRes, resRes, promptsRes, eventsRes, auditEventsRes, auditStatsRes, clientsRes, secretsRes] = await Promise.all([
@@ -137,91 +183,74 @@ class WarmplaneApp {
         this.refreshTasks(),
       ]);
 
-      if (identity !== this.configIdentity || state.activeProfile !== store.getState().activeProfile) return;
+      if (!this.configGate.isCurrent(identity) || state.activeProfile !== store.getState().activeProfile) return;
+
+      const latest = store.getState();
+      const patch: Partial<AppState> = {};
 
       if (clientsRes && clientsRes.ok && Array.isArray(clientsRes.clients)) {
-        store.setState({ clients: clientsRes.clients });
+        patch.clients = clientsRes.clients;
       }
 
       if (secretsRes && secretsRes.ok && Array.isArray(secretsRes.secrets)) {
-        store.setState({ secrets: secretsRes.secrets });
+        patch.secrets = secretsRes.secrets;
       }
 
       if (configRes.ok) {
-        store.setState({
-          configReady: true,
-          configError: null,
-          configPath: configRes.config_path,
-          config: configRes.config,
-          serverStatuses: configRes.server_statuses || {},
-          circuitBreakers: configRes.circuit_breakers || [],
-          metrics: {
-            totalCatalogRequests: configRes.metrics?.total_catalog_requests || 0,
-            totalEtagHits: configRes.metrics?.total_etag_hits || 0,
-            totalToolCalls: configRes.metrics?.total_tool_calls || 0,
-            totalToolDurationUs: configRes.metrics?.total_tool_duration_us || 0,
-          }
-        });
+        patch.configState = asyncReady(configRes.config);
+        patch.configPath = configRes.config_path;
+        patch.config = configRes.config;
+        patch.serverStatuses = configRes.server_statuses || {};
+        patch.circuitBreakers = configRes.circuit_breakers || [];
+        patch.metrics = {
+          totalCatalogRequests: configRes.metrics?.total_catalog_requests || 0,
+          totalEtagHits: configRes.metrics?.total_etag_hits || 0,
+          totalToolCalls: configRes.metrics?.total_tool_calls || 0,
+          totalToolDurationUs: configRes.metrics?.total_tool_duration_us || 0,
+        };
       } else {
-        store.setState({ configReady: false, configError: apiError(configRes, 'Configuration could not be loaded.') });
+        patch.configState = asyncError(apiError(configRes, 'Configuration could not be loaded.'));
       }
 
       if (capsRes && Array.isArray(capsRes.capabilities)) {
-        const currentSelectedCapId = store.getState().selectedCapabilityId;
+        const currentSelectedCapId = latest.selectedCapabilityId;
         const capExists = capsRes.capabilities.some(c => c.id === currentSelectedCapId);
-        const newSelectedCapId = capExists ? currentSelectedCapId : (capsRes.capabilities.length > 0 ? capsRes.capabilities[0].id : null);
-
-        store.setState({
-          capabilities: capsRes.capabilities,
-          capabilitiesHiddenByPolicy: capsRes.hidden_by_policy || 0,
-          selectedCapabilityId: newSelectedCapId,
-        });
+        patch.capabilities = capsRes.capabilities;
+        patch.capabilitiesHiddenByPolicy = capsRes.hidden_by_policy || 0;
+        patch.selectedCapabilityId = capExists ? currentSelectedCapId : (capsRes.capabilities.length > 0 ? capsRes.capabilities[0].id : null);
       }
 
       if (resRes && Array.isArray(resRes.resources)) {
-        const currentSelectedId = store.getState().selectedResourceId;
+        const currentSelectedId = latest.selectedResourceId;
         const resExists = resRes.resources.some(r => (r.uri === currentSelectedId || r.id === currentSelectedId));
-        const newSelectedId = resExists ? currentSelectedId : (resRes.resources.length > 0 ? (resRes.resources[0].uri || resRes.resources[0].id || null) : null);
-
-        store.setState({
-          resources: resRes.resources,
-          resourcesHiddenByPolicy: resRes.hidden_by_policy || 0,
-          selectedResourceId: newSelectedId,
-        });
+        patch.resources = resRes.resources;
+        patch.resourcesHiddenByPolicy = resRes.hidden_by_policy || 0;
+        patch.selectedResourceId = resExists ? currentSelectedId : (resRes.resources.length > 0 ? (resRes.resources[0].uri || resRes.resources[0].id || null) : null);
       }
 
       if (promptsRes && Array.isArray(promptsRes.prompts)) {
-        const currentSelectedId = store.getState().selectedPromptId;
+        const currentSelectedId = latest.selectedPromptId;
         const promptExists = promptsRes.prompts.some(p => (p.name === currentSelectedId || p.id === currentSelectedId));
-        const newSelectedId = promptExists ? currentSelectedId : (promptsRes.prompts.length > 0 ? (promptsRes.prompts[0].name || promptsRes.prompts[0].id || null) : null);
-
-        store.setState({
-          prompts: promptsRes.prompts,
-          promptsHiddenByPolicy: promptsRes.hidden_by_policy || 0,
-          selectedPromptId: newSelectedId,
-        });
+        patch.prompts = promptsRes.prompts;
+        patch.promptsHiddenByPolicy = promptsRes.hidden_by_policy || 0;
+        patch.selectedPromptId = promptExists ? currentSelectedId : (promptsRes.prompts.length > 0 ? (promptsRes.prompts[0].name || promptsRes.prompts[0].id || null) : null);
       }
 
       if (eventsRes && Array.isArray(eventsRes.events)) {
-        store.setState({
-          catalogEvents: eventsRes.events
-        });
+        patch.catalogEvents = eventsRes.events;
       }
 
-      await this.refreshUndo();
-
       if (auditEventsRes && Array.isArray(auditEventsRes.events)) {
-        store.setState({
-          auditEvents: auditEventsRes.events,
-          auditTotal: auditEventsRes.total ?? auditEventsRes.events.length,
-        });
+        patch.auditEvents = auditEventsRes.events;
+        patch.auditTotal = auditEventsRes.total ?? auditEventsRes.events.length;
       }
 
       if (auditStatsRes && auditStatsRes.ok) {
-        store.setState({
-          auditStats: auditStatsRes
-        });
+        patch.auditStats = auditStatsRes;
       }
+
+      store.setState(patch);
+      await this.refreshUndo();
     } catch (e) {
       console.error('Failed to fetch daemon state:', e);
     }
@@ -365,10 +394,10 @@ class WarmplaneApp {
   }
 
   async refreshApprovals() {
-    const generation = ++this.approvalRefresh;
+    const generation = this.approvalGate.next();
     const failed = 'Could not load approval tickets.';
     const response = await api.listApprovals().catch(() => ({ ok: false, approvals: [], error: failed }));
-    if (generation === this.approvalRefresh) {
+    if (this.approvalGate.isCurrent(generation)) {
       store.setState({
         approvals: response.approvals ?? [],
         approvalError: response.ok ? null : apiError(response, failed),
@@ -421,39 +450,56 @@ class WarmplaneApp {
   }
 
   private async setTrustAccess(token: string) {
-    this.configIdentity++;
+    this.configGate.invalidate();
     api.setTrustToken(token);
     document.getElementById('tool-pins-panel')?.remove();
-    store.setState({ config: { mcpServers: {} }, configReady: false, configError: null, tasks: [], approvals: [] });
+    store.setState({
+      auth: this.readAuthState(),
+      config: { mcpServers: {} },
+      configState: asyncLoading(),
+      tasks: [],
+      approvals: [],
+    });
     this.closeModals();
-    const button = document.getElementById('trust-access-button');
-    if (button) button.textContent = token ? 'Trust access · Connected' : 'Trust access';
     await this.refreshData();
   }
 
   initSSE() {
     try {
+      store.setState({ sseStatus: 'connecting' });
       const sse = new EventSource('/v1/resources/updates');
-      sse.onmessage = (e) => {
-        store.addEventLog('SSE', '/v1/resources/updates', 'UPDATED', '0.1ms');
-        this.refreshData();
+      sse.onopen = () => {
+        if (store.getState().sseStatus !== 'open') {
+          void this.runBackgroundRefresh(async () => {
+            store.setState({ sseStatus: 'open' });
+          });
+        }
+      };
+      sse.onmessage = () => {
+        void this.runBackgroundRefresh(async () => {
+          store.addEventLog('SSE', '/v1/resources/updates', 'UPDATED', '0.1ms');
+          await this.refreshData();
+        });
       };
       sse.addEventListener('action_capsule', () => {
-        this.refreshUndo();
-        this.refreshTasks();
+        void this.runBackgroundRefresh(async () => {
+          await Promise.all([this.refreshUndo(), this.refreshTasks()]);
+        });
       });
       sse.addEventListener('error', () => {
-        if (store.getState().activeTab === 'undo') this.refreshUndo();
+        void this.runBackgroundRefresh(async () => {
+          store.setState({ sseStatus: 'degraded' });
+          if (store.getState().activeTab === 'undo') await this.refreshUndo();
+        });
       });
-    } catch (e) {
+    } catch {
+      store.setState({ sseStatus: 'degraded' });
       console.warn('SSE connection unavailable');
     }
   }
 
-  private undoRequestGeneration = 0;
-
   async refreshUndo(offset = store.getState().undoOffset) {
-    const generation = ++this.undoRequestGeneration;
+    const generation = this.undoGate.next();
     const changingPage = offset !== store.getState().undoOffset;
     store.setState({
       undoLoading: true,
@@ -462,11 +508,11 @@ class WarmplaneApp {
     });
     try {
       let response = await api.listUndo(offset, 50);
-      if (generation !== this.undoRequestGeneration) return;
+      if (!this.undoGate.isCurrent(generation)) return;
       if (response.ok && response.result && offset > 0 && offset >= response.result.total) {
         offset = Math.max(0, Math.floor((response.result.total - 1) / 50) * 50);
         response = await api.listUndo(offset, 50);
-        if (generation !== this.undoRequestGeneration) return;
+        if (!this.undoGate.isCurrent(generation)) return;
       }
       if (response.ok && response.result && Array.isArray(response.result.entries)) {
         store.setState({
@@ -480,7 +526,7 @@ class WarmplaneApp {
         store.setState({ undoLoading: false, undoError: response.error?.message || response.error?.code || 'Undo entries could not be loaded.' });
       }
     } catch (error: any) {
-      if (generation === this.undoRequestGeneration) {
+      if (this.undoGate.isCurrent(generation)) {
         store.setState({ undoLoading: false, undoError: error?.message || 'Undo entries could not be loaded.' });
       }
     }
@@ -518,7 +564,7 @@ class WarmplaneApp {
     }
   }
 
-  switchTab(tab: 'overview' | 'servers' | 'playground' | 'tasks' | 'undo' | 'approvals' | 'audit' | 'policy' | 'secrets' | 'aliases' | 'profiles') {
+  switchTab(tab: TabId) {
     store.setState({ activeTab: tab });
     this.refreshData();
   }
@@ -527,6 +573,11 @@ class WarmplaneApp {
     const state = store.getState();
     const mainEl = document.getElementById('app-main');
     if (!mainEl) return;
+
+    const trustBtn = document.getElementById('trust-access-button');
+    if (trustBtn) {
+      trustBtn.textContent = state.auth.trustAdmin ? 'Trust access · Connected' : 'Trust access';
+    }
 
     // Update nav item active states and badges
     const inputReqTasks = (state.tasks || []).filter(t => t.status === 'input_required').length;
@@ -541,7 +592,7 @@ class WarmplaneApp {
 
     document.querySelectorAll('.nav-item').forEach(el => {
       const tabAttr = el.getAttribute('data-tab');
-      if (tabAttr === state.activeTab || (state.activeTab === 'tasks' && tabAttr === 'approvals') || (state.activeTab === 'approvals' && tabAttr === 'tasks')) {
+      if (tabAttr === state.activeTab) {
         el.classList.add('active');
       } else {
         el.classList.remove('active');
@@ -550,13 +601,12 @@ class WarmplaneApp {
 
     // Update top title
     const titleEl = document.getElementById('top-title');
-    const titles: Record<string, string> = {
+    const titles: Record<TabId, string> = {
       overview: 'Overview',
       servers: 'Servers',
       playground: 'Playground',
       tasks: 'Tasks & Approvals',
       undo: 'Action Feed & Undo',
-      approvals: 'Tasks & Approvals',
       audit: 'Audit Trail',
       policy: 'Policy & Redaction',
       secrets: 'Secrets & Keychain',
@@ -579,7 +629,6 @@ class WarmplaneApp {
         mainEl.innerHTML = renderPlayground();
         break;
       case 'tasks':
-      case 'approvals':
         mainEl.innerHTML = renderTasks(state);
         break;
       case 'undo':
@@ -606,7 +655,6 @@ class WarmplaneApp {
   toggleClientsCollapse() {
     const current = store.getState().clientsCollapsed;
     store.setState({ clientsCollapsed: !current });
-    this.render();
   }
 
   async saveNewVaultSecret() {
@@ -723,11 +771,11 @@ class WarmplaneApp {
 
   // SEP-2663 Tasks & HITL Actions
   async refreshTasks() {
-    const generation = ++this.taskRefresh;
+    const generation = this.taskGate.next();
     const profile = store.getState().activeProfile ?? undefined;
     const failed = 'Could not load tasks for this profile.';
     const response = await api.listTasks(profile).catch(() => ({ ok: false, tasks: [], error: failed }));
-    if (generation === this.taskRefresh) {
+    if (this.taskGate.isCurrent(generation)) {
       store.setState({ tasks: response.tasks ?? [], taskError: response.ok ? null : apiError(response, failed) });
     }
   }
@@ -1651,13 +1699,13 @@ class WarmplaneApp {
     const status = form.querySelector<HTMLElement>('[role=status]')!;
     const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     const data = new FormData(form);
-    const identity = this.configIdentity;
+    const identity = this.configGate.current();
     this.savingTrustPolicy = true;
     submit.disabled = true;
     status.textContent = 'Saving…';
     try {
       const config = await api.getConfig();
-      if (identity !== this.configIdentity) return;
+      if (!this.configGate.isCurrent(identity)) return;
       if (!config.ok) throw new Error(apiError(config, 'Configuration could not be loaded.'));
       const policy = update(config.config.policy ?? {}, data, config.config.rbac?.enabled === true);
       const result = await api.savePolicy(policy);
@@ -1956,7 +2004,7 @@ class WarmplaneApp {
     }
 
     const state = store.getState();
-    if (!state.configReady) {
+    if (!isAsyncReady(state.configState)) {
       alert('Load the current configuration through Trust access before saving a server.');
       return;
     }
@@ -2916,14 +2964,12 @@ class WarmplaneApp {
 
     const nameInput = document.getElementById('modal-prof-name') as HTMLInputElement | null;
     const descInput = document.getElementById('modal-prof-desc') as HTMLInputElement | null;
-    const modeInput = document.getElementById('modal-prof-mode') as HTMLInputElement | null;
 
     if (nameInput) {
       nameInput.value = '';
       nameInput.disabled = false;
     }
     if (descInput) descInput.value = '';
-    if (modeInput) modeInput.value = 'create';
 
     const allowInput = document.getElementById('modal-prof-allow') as HTMLInputElement | null;
     const denyInput = document.getElementById('modal-prof-deny') as HTMLInputElement | null;
@@ -2950,14 +2996,12 @@ class WarmplaneApp {
 
     const nameInput = document.getElementById('modal-prof-name') as HTMLInputElement | null;
     const descInput = document.getElementById('modal-prof-desc') as HTMLInputElement | null;
-    const modeInput = document.getElementById('modal-prof-mode') as HTMLInputElement | null;
 
     if (nameInput) {
       nameInput.value = profileName;
       nameInput.disabled = true;
     }
     if (descInput) descInput.value = prof.description || '';
-    if (modeInput) modeInput.value = 'edit';
 
     const allowInput = document.getElementById('modal-prof-allow') as HTMLInputElement | null;
     const denyInput = document.getElementById('modal-prof-deny') as HTMLInputElement | null;

@@ -15,6 +15,19 @@ import {
   SecretItem,
   UndoEntrySummary,
 } from './api';
+import { AsyncState, AuthState, SseStatus, asyncLoading } from './machine';
+
+export type TabId =
+  | 'overview'
+  | 'servers'
+  | 'playground'
+  | 'tasks'
+  | 'undo'
+  | 'audit'
+  | 'policy'
+  | 'secrets'
+  | 'aliases'
+  | 'profiles';
 
 export interface AuditFiltersState {
   search: string;
@@ -35,8 +48,9 @@ export interface BatchStepState {
 export interface AppState {
   configPath: string;
   config: McpConfig;
-  configReady: boolean;
-  configError: string | null;
+  configState: AsyncState<McpConfig>;
+  auth: AuthState;
+  sseStatus: SseStatus;
   serverStatuses: Record<string, ServerStatus>;
   circuitBreakers: CircuitBreakerSnapshot[];
   clients: ClientAppStatus[];
@@ -58,7 +72,6 @@ export interface AppState {
   undoOffset: number;
   undoTotal: number;
   undoLoading: boolean;
-  selectedTaskId: string | null;
   taskFilterStatus: string;
   approvals: PendingApproval[];
   approvalError: string | null;
@@ -78,7 +91,7 @@ export interface AppState {
   activeRequestId: string | null;
   isBatchModalOpen: boolean;
   batchSteps: BatchStepState[];
-  activeTab: 'overview' | 'servers' | 'playground' | 'tasks' | 'undo' | 'approvals' | 'audit' | 'policy' | 'secrets' | 'aliases' | 'profiles';
+  activeTab: TabId;
   activeProfile: string | null;
   eventLogs: Array<{ time: string; method: string; target: string; status: string; latency: string }>;
   executionResult: { status: number; durationMs: number; data: any } | null;
@@ -98,8 +111,9 @@ class Store {
   private state: AppState = {
     configPath: 'mcp_servers.json',
     config: { mcpServers: {} },
-    configReady: false,
-    configError: null,
+    configState: asyncLoading(),
+    auth: { trustAdmin: false, approvalOperator: false },
+    sseStatus: 'connecting',
     serverStatuses: {},
     circuitBreakers: [],
     clients: [],
@@ -121,7 +135,6 @@ class Store {
     undoOffset: 0,
     undoTotal: 0,
     undoLoading: false,
-    selectedTaskId: null,
     taskFilterStatus: 'all',
     approvals: [],
     approvalError: null,
@@ -165,6 +178,8 @@ class Store {
     },
   };
   private listeners: Listener[] = [];
+  private batchDepth = 0;
+  private batchDirty = false;
 
   getState(): AppState {
     return this.state;
@@ -172,6 +187,27 @@ class Store {
 
   setState(partial: Partial<AppState>) {
     this.state = { ...this.state, ...partial };
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
+    this.notify();
+  }
+
+  batch(fn: () => void) {
+    this.batchDepth++;
+    try {
+      fn();
+    } finally {
+      this.batchDepth--;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.notify();
+      }
+    }
+  }
+
+  private notify() {
     this.listeners.forEach(l => l(this.state));
   }
 

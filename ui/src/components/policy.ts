@@ -5,13 +5,18 @@ import { renderResultSanitization, renderWebhookSettings } from './trust-setting
 
 export function renderPolicy(): string {
   const state = store.getState();
-  if (!state.configReady) return `
+  if (state.configState.status !== 'ready') {
+    const message = state.configState.status === 'error'
+      ? state.configState.error
+      : 'Loading configuration…';
+    return `
     <section class="bento-card">
       <h2 class="stat-label">Configuration</h2>
-      <p class="tool-pin-feedback" role="status">${escapeHtml(state.configError ?? 'Loading configuration…')}</p>
+      <p class="tool-pin-feedback" role="status">${escapeHtml(message)}</p>
       <button type="button" class="btn btn-ghost" onclick="window.app.openTrustAccess()">Connect as trust administrator</button>
     </section>
   `;
+  }
   const activeProfName = state.activeProfile;
   const activeProfile = activeProfName ? state.config.profiles?.[activeProfName] : undefined;
 
